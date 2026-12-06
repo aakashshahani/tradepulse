@@ -8,6 +8,8 @@
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/aakashshahani/tradepulse)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+**[Watch it run: tradepulse-live.vercel.app](https://tradepulse-live.vercel.app)**. The page connects to Coinbase's live trade feed and runs this pipeline's candle logic in your browser (event-time windows, a watermark, late trades dropped and counted), then checks each finished candle against Coinbase's own.
+
 TradePulse is a real-time streaming data pipeline for crypto market data. It
 bridges Coinbase's public trade feed into Kafka, aggregates trades into
 1-minute OHLC candles and volatility alerts with Spark Structured Streaming,
@@ -17,6 +19,10 @@ stack runs from a single `docker compose up`.
 <p align="center">
   <img src="assets/dashboard.gif" alt="TradePulse dashboard" width="100%">
 </p>
+
+## In plain English
+
+Every few milliseconds someone buys or sells bitcoin on Coinbase, and Coinbase broadcasts each trade publicly. TradePulse listens to that stream for three coins, queues every trade in Kafka (a durable log other programs can read at their own pace), and has Spark turn the trades into one-minute summaries ("candles": the first, highest, lowest and last price, and the volume), flagging any minute where the price moved more than 0.3%. The results land in Postgres and on a live dashboard. The interesting part is doing that correctly while trades arrive late and out of order and any piece can crash: no minute counted twice, none silently lost.
 
 ## Architecture
 
@@ -53,7 +59,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Then open the dashboard at **http://localhost:8501**. The first 1-minute candles
+Then open the dashboard at **http://localhost:8501**. Every port is published on 127.0.0.1 only. If a local Postgres already uses 5432, set `POSTGRES_HOST_PORT` in `.env`. The first 1-minute candles
 land about two minutes after startup (window length plus watermark); until then
 the dashboard shows a clear "waiting for data" state.
 
@@ -69,7 +75,7 @@ A longer walkthrough of the architecture and the design tradeoffs is in
 |--------------|----------------------|----------------------------------------------------------------|
 | `kafka`      | `apache/kafka:4.3.1` | Single-node KRaft broker (broker + controller, no ZooKeeper).  |
 | `kafka-init` | `apache/kafka:4.3.1` | One-shot: creates `trades.raw` with 6 partitions, then exits.  |
-| `postgres`   | `postgres:18`        | Pipeline schema, persistent named volume.                      |
+| `postgres`   | `postgres:18.7`      | Pipeline schema, persistent named volume.                      |
 | `producer`   | built locally        | Coinbase Exchange WS to `trades.raw`.                          |
 | `spark_job`  | built locally        | Structured Streaming: `trades.raw` to candles + alerts.        |
 | `dashboard`  | built locally        | Read-only Streamlit + Plotly UI on `http://localhost:8501`.    |
@@ -110,6 +116,7 @@ tradepulse/
   window is provably final. That keeps the write a plain `INSERT` with no
   read-modify-write upsert and no last-writer-wins races. The `ON CONFLICT DO
   NOTHING` covers only the rare crash-between-write-and-checkpoint replay.
+- **Kafka keeps its log on a volume.** Spark's checkpoint records how far it read in each partition, so the log it points into has to survive restarts too. With the log inside the container, `docker compose down` and `up` recreated the topic from offset 0 and Spark refused to run (see "Things that went wrong"). `down -v` wipes both together.
 - **Partition pre-creation.** `trades.raw` is created with 6 partitions by a
   one-shot `kafka-init` service instead of relying on auto-creation (which makes
   one partition). Keying by symbol preserves per-symbol ordering regardless, and
@@ -188,8 +195,9 @@ You can watch this happen:
 bash scripts/demo_recovery.sh
 ```
 
-It records the candle count, kills `spark_job` mid-stream, restarts it, and shows
-candles continuing with zero duplicates.
+It kills `spark_job`, leaves it down for 75 seconds so a window closes while it's dead (trades keep landing in Kafka), restarts it, waits until candles pass the outage, and fails unless there are no duplicate candles and no missing minutes. Measured on 6 December 2026: 39 candles before, 48 after, 0 duplicates, 0 missing minutes.
+
+One property to know: on a cold start (no checkpoint) Spark reads from the latest offsets, so the first candle covers only the part of its minute after the job started. After that every candle is complete.
 
 ## Testing
 
@@ -201,13 +209,18 @@ cd producer && pip install -r requirements.txt pytest && python -m pytest -q
 cd spark_job && pip install -r requirements.txt && python -m pytest -q
 ```
 
-Coverage: `transform_match` and its value checks, and the live-price flush
-(producer); OHLC picking and the `(ts, trade_id)`
-tie-break, `pct_change` and the alert threshold boundary, and the malformed-row
-filter (spark_job). An integration test spins up Postgres with testcontainers
-and runs the real sink end to end, asserting candles + alerts land and that a
-replayed batch is idempotent. CI (GitHub Actions) runs `ruff` plus both suites
-on every push and PR.
+Coverage (8 producer tests, 17 Spark tests): `transform_match` and its value checks, and the live-price flush (producer); OHLC picking and the `(ts, trade_id)` tie-break, `pct_change` and the alert threshold boundary, and the malformed-row filter (spark_job). Two integration tests start Postgres with testcontainers: the real sink writes candles and alerts and a replayed batch is a no-op, and a replayed malformed batch is counted once. CI (GitHub Actions) runs ruff, both suites, `pip-audit` over every service's requirements, validates the compose file and builds every image.
+
+## Things that went wrong
+
+- **A normal restart broke the pipeline.** Kafka stored its log inside the container while Spark's checkpoint lived on a volume. After `docker compose down` and `up`, the topic came back empty at offset 0, Spark's checkpoint pointed at offset 4,677, and the query died with "Some data may have been lost because they are not available in Kafka any more", restarting forever with no new candles. Reproduced it, put the Kafka log on a volume, and checked that the same restart now resumes with every minute present.
+- **The dead-letter counter double-counted replays.** The count of malformed records was added every time a batch ran, so a batch replayed after a crash was counted twice. Each batch id is now claimed in the same transaction as the increment.
+- **Late trades vanished without a trace.** Spark drops trades that arrive after the watermark has passed their window. The job now exports that count as a Prometheus metric and logs it.
+- **The "read-only" dashboard could write.** It connected as the database owner. Its sessions are now read-only at the database level.
+- **Every port listened on the network.** Kafka (no auth), Postgres, Prometheus and Grafana (admin/admin by default) were published on all interfaces. They bind to localhost now.
+- **The logs were mostly noise.** py4j logged every JVM call at INFO, several a second, and Spark's console progress bar was interleaved into the container log.
+- **The recovery demo checked half of the claim.** It looked for duplicates but not for missing minutes, after a fixed wait that didn't always span a window close.
+- **Building the site turned up a Coinbase quirk.** Comparing candles built from the trade feed with Coinbase's own candle API, ETH and SOL match exactly, but for BTC the trades are identical (volume equal to 8 decimals) while Coinbase's candle sometimes reports a slightly different open, low or close. The site shows the size of the difference instead of calling it a match.
 
 ## Future work
 
