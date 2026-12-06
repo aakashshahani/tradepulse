@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>TradePulse: a streaming pipeline, running live</title>
+<meta name="description" content="Live Coinbase trades turned into 1-minute candles with event-time windows and a watermark, the same logic as TradePulse's Spark job, running in your browser and checked against Coinbase's own candles." />
+<meta property="og:title" content="TradePulse: a streaming pipeline, running live" />
+<meta property="og:description" content="Live crypto trades into 1-minute candles with a watermark, checked against Coinbase's own candles as they close." />
+<meta property="og:image" content="og.png" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314181f'/%3E%3Cpath d='M5 18h5l3-8 5 14 3-6h6' stroke='%23f5f6f2' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header class="bar">
+  <a class="mark" href="#top"><span class="pulse" aria-hidden="true"></span>TradePulse</a>
+  <nav>
+    <a href="#watermark">Watermarks</a>
+    <a href="#recovery">Crash recovery</a>
+    <a href="#built">How it's built</a>
+    <a href="https://github.com/aakashshahani/tradepulse">Code</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="intro">
+    <h1>A streaming pipeline, running live.</h1>
+    <p class="lede">
+      This page is connected to Coinbase's public trade feed right now. Every trade is grouped
+      into a one-minute candle by the time it happened, and a candle is only finalized once the
+      stream has moved a minute past it: the same rules as TradePulse's Spark job. When a candle
+      closes, the page fetches Coinbase's own candle for that minute and checks they agree.
+    </p>
+  </section>
+
+  <section class="live" aria-label="Live pipeline">
+    <div class="status" id="status" role="status">Connecting to Coinbase…</div>
+    <div class="symbols" id="symbols" role="tablist" aria-label="Market"></div>
+
+    <div class="board">
+      <figure class="chart main-chart">
+        <svg id="candles" role="img" aria-label="One-minute candles for the selected market"></svg>
+        <div class="tip" id="ctip"></div>
+        <div class="legend">
+          <span><i class="sw fin"></i>finalized here, from live trades</span>
+          <span><i class="sw open"></i>window still open</span>
+          <span><i class="sw seed"></i>earlier minutes, Coinbase's candles</span>
+        </div>
+      </figure>
+
+      <aside class="side">
+        <div class="clock">
+          <div><span class="k">Latest trade time</span><span class="v" id="max-ts">–</span></div>
+          <div><span class="k">Watermark (1 min behind)</span><span class="v" id="wm">–</span></div>
+          <div><span class="k">Windows still open</span><span class="v" id="open-n">0</span></div>
+          <div><span class="k">Trades received</span><span class="v" id="trades-n">0</span></div>
+          <div><span class="k">Late trades dropped</span><span class="v" id="late-n">0</span></div>
+          <div><span class="k">Rejected by the schema</span><span class="v" id="bad-n">0</span></div>
+        </div>
+        <h2 class="feed-title">Finalized candles</h2>
+        <ol class="events" id="events">
+          <li class="muted">The first candle closes about two minutes after the page opens: one minute for the window, one for the watermark.</li>
+        </ol>
+      </aside>
+    </div>
+  </section>
+
+  <section class="band" id="watermark">
+    <div class="copy">
+      <h2>Why wait a minute to close a minute?</h2>
+      <p>
+        Trades arrive out of order: network paths differ, and a trade stamped 12:00:59 can show
+        up after one stamped 12:01:02. If the 12:00 candle closed the moment a 12:01 trade
+        arrived, that straggler would be lost or would force the candle to be rewritten.
+      </p>
+      <p>
+        A <strong>watermark</strong> says how late data may be. TradePulse tracks the latest event
+        time seen and subtracts a minute; a window is final once the watermark passes its end, so
+        each candle is written exactly once. A trade for a window the watermark has already
+        passed is dropped and counted. Waiting longer would catch more stragglers and delay every candle; the minute is
+        that trade-off.
+      </p>
+    </div>
+    <figure class="chart">
+      <svg id="wmdiagram" role="img" aria-label="Diagram: event time, the watermark one minute behind it, and which windows are open or final"></svg>
+      <figcaption>Live: the open windows, the latest event time, and the watermark trailing it.</figcaption>
+    </figure>
+  </section>
+
+  <section class="band" id="recovery">
+    <div class="copy">
+      <h2>Kill it mid-stream, and nothing is lost or doubled.</h2>
+      <p>
+        Spark checkpoints its Kafka offsets and its open windows after every micro-batch. Killed
+        and restarted, it resumes from the last checkpoint. The one batch that might be replayed
+        (written to Postgres but not yet checkpointed) is harmless: candles are inserted with
+        <code>ON CONFLICT DO NOTHING</code> on (symbol, window start).
+      </p>
+      <p data-recovery-note></p>
+    </div>
+    <div class="recovery" id="recovery-card"></div>
+  </section>
+
+  <section class="pipeline" id="built">
+    <h2>How it's built</h2>
+    <ol class="steps">
+      <li><h3>Bridge</h3><p>An async Python producer reads Coinbase's WebSocket, validates each trade against a JSON Schema, and publishes it to Kafka keyed by symbol, with idempotence on and jittered reconnects.</p></li>
+      <li><h3>Kafka</h3><p>A single KRaft broker, no ZooKeeper; <code>trades.raw</code> pre-created with 6 partitions; keying by symbol keeps each market's trades in order.</p></li>
+      <li><h3>Spark</h3><p>Structured Streaming parses against an explicit schema, sends bad records to a dead-letter topic, and builds 1-minute candles with a 1-minute watermark in append mode.</p></li>
+      <li><h3>Postgres</h3><p>Candles and alerts committed in one transaction per batch, idempotent on replay; the dashboard's sessions are read-only.</p></li>
+      <li><h3>Dashboard</h3><p>Streamlit and Plotly: candles, moving average and VWAP that break across gaps instead of inventing data, alerts, and pipeline health.</p></li>
+      <li><h3>Watching it</h3><p>Prometheus scrapes the producer, the Spark driver and Kafka, including a count of trades that arrived behind the watermark; Grafana charts throughput and batch duration.</p></li>
+    </ol>
+    <p class="links">
+      <a href="https://github.com/aakashshahani/tradepulse">Read the code</a>
+      <a href="https://github.com/aakashshahani/tradepulse/blob/main/docs/architecture.md">Architecture notes</a>
+    </p>
+  </section>
+</main>
+
+<footer>
+  Live data: Coinbase Exchange public feed and candles API, read directly by your browser. Not financial advice, just plumbing. Built by Aakash Shahani.
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
