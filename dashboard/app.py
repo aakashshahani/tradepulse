@@ -74,7 +74,12 @@ def get_engine():
         port=int(POSTGRES_PORT),
         database=POSTGRES_DB,
     )
-    return create_engine(url, pool_pre_ping=True)
+    # Every session is read-only: the dashboard only reads, so a bug in it (or in a
+    # query someone adds later) can't write to the pipeline's tables.
+    return create_engine(
+        url, pool_pre_ping=True,
+        connect_args={"options": "-c default_transaction_read_only=on"},
+    )
 
 
 def latest_candle_time(engine):
