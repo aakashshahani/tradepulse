@@ -57,3 +57,11 @@ CREATE TABLE IF NOT EXISTS pipeline_metrics (
     value      BIGINT      NOT NULL DEFAULT 0,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Batches already added to pipeline_metrics, so a batch replayed after a crash
+-- isn't counted twice (claimed in the same transaction as the increment).
+CREATE TABLE IF NOT EXISTS counted_batches (
+    query    TEXT   NOT NULL,
+    batch_id BIGINT NOT NULL,
+    PRIMARY KEY (query, batch_id)
+);

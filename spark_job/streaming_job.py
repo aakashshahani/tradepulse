@@ -35,7 +35,7 @@ from datetime import timezone
 from functools import reduce
 
 import psycopg2
-from prometheus_client import Gauge, start_http_server
+from prometheus_client import Counter, Gauge, start_http_server
 from psycopg2.extras import execute_values
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
@@ -53,6 +53,8 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)-7s %(message)s",
 )
 log = logging.getLogger("tradepulse.spark")
+# py4j logs every JVM gateway call at INFO (several a second), burying the job's own lines
+logging.getLogger("py4j").setLevel(logging.WARNING)
 
 # --- Configuration ---------------------------------------------------------
 
@@ -88,6 +90,13 @@ INPUT_RATE = Gauge(
 NUM_INPUT_ROWS = Gauge(
     "tradepulse_spark_num_input_rows", "Rows in the last micro-batch", ["query"]
 )
+# Trades that arrived after the watermark had passed their window: Spark drops them
+# from the aggregation, so this is the only trace they leave.
+LATE_ROWS_DROPPED = Counter(
+    "tradepulse_spark_late_rows_dropped_total",
+    "Rows dropped because they arrived behind the watermark", ["query"],
+)
+_last_batch: dict = {}
 WINDOW_DURATION = os.getenv("WINDOW_DURATION", "1 minute")
 WATERMARK_DELAY = os.getenv("WATERMARK_DELAY", "1 minute")
 
@@ -128,6 +137,8 @@ def build_spark() -> SparkSession:
         # Candles/windows are computed in UTC to match the exchange timestamps.
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.shuffle.partitions", "8")
+        # the console progress bar is for terminals; in a container it garbles the log
+        .config("spark.ui.showConsoleProgress", "false")
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("WARN")
@@ -187,6 +198,15 @@ def update_query_metrics(spark: SparkSession, names: dict) -> None:
         dur = (p.get("durationMs") or {}).get("triggerExecution")
         if dur is not None:
             BATCH_DURATION_MS.labels(name).set(_num(dur))
+        # lastProgress is polled more often than batches complete: count each batch once
+        batch = p.get("batchId")
+        if batch is not None and _last_batch.get(query.id) != batch:
+            _last_batch[query.id] = batch
+            late = sum(_num(op.get("numRowsDroppedByWatermark"))
+                       for op in p.get("stateOperators") or [])
+            if late:
+                LATE_ROWS_DROPPED.labels(name).inc(late)
+                log.warning("batch %s: %d trade(s) arrived behind the watermark", batch, int(late))
 
 
 def start_metrics_thread(spark: SparkSession, names: dict) -> None:
@@ -409,11 +429,23 @@ METRIC_UPSERT = (
     "ON CONFLICT (metric) DO UPDATE "
     "SET value = pipeline_metrics.value + EXCLUDED.value, updated_at = now()"
 )
+# A batch counts once: replaying it after a crash finds its id already recorded.
+BATCH_CLAIM = (
+    "INSERT INTO counted_batches (query, batch_id) VALUES (%s, %s) "
+    "ON CONFLICT DO NOTHING RETURNING 1"
+)
+# Created here as well as in sql/init.sql, which only runs on an empty volume.
+COUNTED_BATCHES_DDL = (
+    "CREATE TABLE IF NOT EXISTS counted_batches ("
+    "query TEXT NOT NULL, batch_id BIGINT NOT NULL, PRIMARY KEY (query, batch_id))"
+)
 
 
 def make_malformed_logger():
     """Count malformed records per batch: log them and add to the cumulative
-    pipeline_metrics counter the dashboard reads."""
+    pipeline_metrics counter the dashboard reads. The counter is claimed per batch
+    id in the same transaction, so a replayed batch isn't counted twice. (The DLQ
+    write is at-least-once: a replay can republish a batch's records.)"""
 
     def _log(batch_df: DataFrame, batch_id: int) -> None:
         batch_df = batch_df.persist()
@@ -441,7 +473,10 @@ def make_malformed_logger():
             try:
                 with conn:
                     with conn.cursor() as cur:
-                        cur.execute(METRIC_UPSERT, (dropped,))
+                        cur.execute(COUNTED_BATCHES_DDL)
+                        cur.execute(BATCH_CLAIM, ("malformed", batch_id))
+                        if cur.fetchone():           # first time this batch is counted
+                            cur.execute(METRIC_UPSERT, (dropped,))
             finally:
                 conn.close()
         except Exception as exc:  # noqa: BLE001

@@ -68,7 +68,7 @@ def _count(pg, table):
 
 def test_sink_writes_candles_and_alerts_idempotently(spark, monkeypatch):
     with PostgresContainer(
-        "postgres:18", username="tradepulse", password="pw", dbname="tradepulse"
+        "postgres:18.7", username="tradepulse", password="pw", dbname="tradepulse"
     ) as pg:
         conn = _connect(pg)
         try:
@@ -112,3 +112,46 @@ def test_sink_writes_candles_and_alerts_idempotently(spark, monkeypatch):
         sink(df, 1)
         assert _count(pg, "candles") == 2
         assert _count(pg, "alerts") == 1
+
+
+def test_malformed_counter_counts_a_replayed_batch_once(spark, monkeypatch):
+    """A batch replayed after a crash runs the malformed logger again with the same
+    batch id; the dashboard's counter must not count those records twice."""
+    with PostgresContainer(
+        "postgres:18.7", username="tradepulse", password="pw", dbname="tradepulse"
+    ) as pg:
+        conn = _connect(pg)
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(INIT_SQL.read_text())
+        finally:
+            conn.close()
+        for attr, val in {
+            "POSTGRES_HOST": pg.get_container_host_ip(),
+            "POSTGRES_PORT": pg.get_exposed_port(5432),
+            "POSTGRES_DB": "tradepulse",
+            "POSTGRES_USER": "tradepulse",
+            "POSTGRES_PASSWORD": "pw",
+            # no broker in this test: the DLQ write fails and is logged, as designed
+            "KAFKA_BOOTSTRAP_SERVERS": "127.0.0.1:1",
+        }.items():
+            monkeypatch.setattr(streaming_job, attr, val)
+
+        bad = spark.createDataFrame([("not json",), ('{"price": -1}',)], "raw_json STRING")
+        log_malformed = streaming_job.make_malformed_logger()
+
+        def counted():
+            conn = _connect(pg)
+            try:
+                with conn, conn.cursor() as cur:
+                    cur.execute("SELECT value FROM pipeline_metrics WHERE metric = 'malformed_dropped'")
+                    return cur.fetchone()[0]
+            finally:
+                conn.close()
+
+        log_malformed(bad, 7)
+        assert counted() == 2
+        log_malformed(bad, 7)                  # the replay
+        assert counted() == 2
+        log_malformed(bad, 8)                  # a genuinely new batch still counts
+        assert counted() == 4
