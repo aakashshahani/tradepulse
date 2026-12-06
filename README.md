@@ -232,9 +232,10 @@ Deferred deliberately, not missing:
 ## Tearing down
 
 ```bash
-docker compose down          # stop containers, keep the Postgres volume
+docker compose down          # stop containers, keep the volumes (Postgres, Kafka, checkpoints)
 docker compose down -v       # also remove volumes (wipes data, re-runs init.sql)
 ```
 
-> `sql/init.sql` runs only when the Postgres data volume is empty. Kafka has no
-> persistent volume, so `trades.raw` is recreated by `kafka-init` on each `up`.
+> `sql/init.sql` runs only when the Postgres data volume is empty. The Kafka log
+> and Spark's checkpoints are volumes too, so they stay consistent with each
+> other: keep all three (`down`) or wipe all three (`down -v`).
