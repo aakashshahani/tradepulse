@@ -377,6 +377,27 @@ def _pg_connect():
     )
 
 
+# A Postgres restart or a dropped connection shouldn't kill the job: retry the write a
+# few times with backoff. Safe because every write here is idempotent. Data errors
+# (e.g. a value that doesn't fit a column) are not retried: they would fail again.
+PG_ATTEMPTS = 3
+PG_RETRY_DELAY_S = 2.0
+_TRANSIENT = (psycopg2.OperationalError, psycopg2.InterfaceError)
+
+
+def _retry(fn, what: str, batch_id: int):
+    for attempt in range(1, PG_ATTEMPTS + 1):
+        try:
+            return fn()
+        except _TRANSIENT as exc:
+            if attempt == PG_ATTEMPTS:
+                raise
+            delay = PG_RETRY_DELAY_S * 2 ** (attempt - 1)
+            log.warning("batch %s: %s failed (%s); retrying in %.0fs (%d/%d)",
+                        batch_id, what, str(exc).strip(), delay, attempt, PG_ATTEMPTS - 1)
+            time.sleep(delay)
+
+
 def _utc(dt):
     """Spark hands back naive UTC datetimes; make them tz-aware for Postgres."""
     if dt is not None and dt.tzinfo is None:
@@ -443,15 +464,18 @@ def make_sink(threshold: float):
                     )
                 )
 
-        conn = _pg_connect()
-        try:
-            with conn:
-                with conn.cursor() as cur:
-                    execute_values(cur, CANDLE_INSERT, candles)
-                    if alerts:
-                        execute_values(cur, ALERT_INSERT, alerts)
-        finally:
-            conn.close()
+        def insert():
+            conn = _pg_connect()
+            try:
+                with conn:
+                    with conn.cursor() as cur:
+                        execute_values(cur, CANDLE_INSERT, candles)
+                        if alerts:
+                            execute_values(cur, ALERT_INSERT, alerts)
+            finally:
+                conn.close()
+
+        _retry(insert, "candle insert", batch_id)
 
         log.info(
             "batch %s: %d candle(s), %d alert(s)",
@@ -485,7 +509,9 @@ def make_malformed_logger():
     """Count malformed records per batch: log them and add to the cumulative
     pipeline_metrics counter the dashboard reads. The counter is claimed per batch
     id in the same transaction, so a replayed batch isn't counted twice. (The DLQ
-    write is at-least-once: a replay can republish a batch's records.)"""
+    write is at-least-once: a replay can republish a batch's records. If it fails
+    the batch fails, so Spark retries it after a restart instead of committing a
+    batch whose bad records were never dead-lettered.)"""
 
     def _log(batch_df: DataFrame, batch_id: int) -> None:
         batch_df = batch_df.persist()
@@ -504,11 +530,12 @@ def make_malformed_logger():
                 .option("topic", DLQ_TOPIC)
                 .save()
             )
-        except Exception as exc:  # noqa: BLE001
-            log.warning("batch %s: could not write to DLQ: %s", batch_id, exc)
+        except Exception:
+            log.error("batch %s: could not write to the DLQ; failing the batch", batch_id)
+            batch_df.unpersist()
+            raise
 
-        # A metrics-write failure must not take down the pipeline.
-        try:
+        def count():
             conn = _pg_connect()
             try:
                 with conn:
@@ -519,6 +546,10 @@ def make_malformed_logger():
                             cur.execute(METRIC_UPSERT, (dropped,))
             finally:
                 conn.close()
+
+        # A metrics-write failure must not take down the pipeline.
+        try:
+            _retry(count, "malformed counter", batch_id)
         except Exception as exc:  # noqa: BLE001
             log.warning("batch %s: could not update malformed metric: %s", batch_id, exc)
 
