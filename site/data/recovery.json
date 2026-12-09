@@ -1,0 +1,8 @@
+{
+  "candles_before": 39,
+  "candles_after": 48,
+  "duplicates": 0,
+  "gap_minutes": 0,
+  "down_seconds": 75,
+  "note": "Measured on 6 December 2026 with scripts/demo_recovery.sh: the Spark job was killed and left down for 75 seconds while trades kept landing in Kafka, so a window closed while it was dead. Restarted, it read the backlog from its checkpointed offsets: every minute is present and none is written twice."
+}

@@ -21,8 +21,9 @@ env/
 .ipynb_checkpoints/
 
 # --- Docker / data ---
-# Named volumes live in Docker, but ignore any local bind-mount data dirs.
-data/
+# Named volumes live in Docker, but ignore a local bind-mount data dir at the root.
+# Anchored so site/data/ (the recovery measurement the site shows) stays tracked.
+/data/
 *.log
 
 # --- Editors / OS ---
