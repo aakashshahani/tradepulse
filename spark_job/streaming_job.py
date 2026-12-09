@@ -221,11 +221,22 @@ def start_metrics_thread(spark: SparkSession, names: dict) -> None:
     threading.Thread(target=loop, daemon=True).start()
 
 
+# Largest values the Postgres columns hold (sql/init.sql): price NUMERIC(20, 8),
+# volume NUMERIC(30, 8), alerts.pct_change NUMERIC(10, 4). A value past these makes
+# the insert fail with "numeric field overflow"; since the checkpoint replays the same
+# batch, one such trade would crash-loop the sink for every symbol.
+PRICE_LIMIT = 1e12
+SIZE_LIMIT = 1e22
+PCT_CHANGE_LIMIT = 999999.9999
+
+
 def valid_condition():
     """A row is valid only if every required field parsed to a non-null and the
     values honour schemas/trades.raw.schema.json: price and size > 0, side buy or
     sell. A zero/negative price would otherwise become a candle's low and skew the
     alert % change; such rows go to the DLQ with the rest of the malformed ones.
+    Price and size must also fit the Postgres columns (finite and below
+    PRICE_LIMIT / SIZE_LIMIT), or the insert would overflow.
 
     The null checks come first in the AND, so a null field makes the whole
     condition false (never SQL NULL) and ``~valid_condition()`` still selects it.
@@ -236,6 +247,8 @@ def valid_condition():
         & (F.col("size") > 0)
         & ~F.isnan("price")
         & ~F.isnan("size")
+        & (F.col("price") < PRICE_LIMIT)
+        & (F.col("size") < SIZE_LIMIT)
         & F.col("side").isin("buy", "sell")
     )
     return present & in_contract
@@ -309,7 +322,9 @@ def build_alert(
 ):
     """Return an alert dict if abs(pct_change) exceeds threshold, else None.
 
-    Pure and batch-testable. ts is the window_end, price is the close.
+    Pure and batch-testable. ts is the window_end, price is the close. The stored
+    pct_change is clamped to what NUMERIC(10, 4) holds (a 10,000x move in a minute
+    would otherwise fail the insert); the message keeps the true figure.
     """
     pct = pct_change(open_price, close_price)
     if abs(pct) <= threshold:
@@ -322,7 +337,7 @@ def build_alert(
         "symbol": symbol,
         "ts": window_end,
         "price": close_price,
-        "pct_change": pct,
+        "pct_change": max(-PCT_CHANGE_LIMIT, min(PCT_CHANGE_LIMIT, pct)),
         "message": message,
     }
 

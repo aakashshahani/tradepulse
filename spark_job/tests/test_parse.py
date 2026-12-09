@@ -61,6 +61,10 @@ def test_drops_rows_outside_the_schema_contract(spark):
         ("BTC-USD", 100.0, 0.0, "buy", 4, TS),           # zero size
         ("BTC-USD", float("nan"), 1.0, "buy", 5, TS),    # NaN price
         ("BTC-USD", 100.0, 1.0, "hold", 6, TS),          # unknown side
+        ("BTC-USD", 1e13, 1.0, "buy", 7, TS),            # overflows NUMERIC(20, 8)
+        ("BTC-USD", 100.0, 1e23, "buy", 8, TS),          # overflows NUMERIC(30, 8)
+        ("BTC-USD", float("inf"), 1.0, "buy", 9, TS),    # infinite price
+        ("BTC-USD", 100.0, float("inf"), "buy", 10, TS), # infinite size
     ]
     kept = _rows(spark, rows)
     assert [r["trade_id"] for r in kept.collect()] == [1]

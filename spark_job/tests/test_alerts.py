@@ -25,6 +25,17 @@ def test_pct_change_zero_open_is_safe():
     assert pct_change(0.0, 10.0) == 0.0
 
 
+def test_stored_pct_change_fits_the_column():
+    # alerts.pct_change is NUMERIC(10, 4): anything past 999999.9999 overflows the
+    # insert and crash-loops the sink. A 1e-8 test print then a normal trade does that.
+    up = build_alert("BTC-USD", WSTART, WEND, 1e-8, 60000.0, 0.3)
+    down = build_alert("BTC-USD", WSTART, WEND, 1.0, 1e-9, 0.3)
+    assert abs(up["pct_change"]) <= 999999.9999
+    assert up["pct_change"] == 999999.9999
+    assert "+599999999999900.00%" in up["message"]  # the message keeps the true figure
+    assert -100.0 <= down["pct_change"] < 0
+
+
 def test_no_alert_below_threshold():
     # 0.2% move, threshold 0.3
     assert build_alert("BTC-USD", WSTART, WEND, 100.0, 100.2, 0.3) is None
