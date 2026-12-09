@@ -58,6 +58,20 @@ METRICS_PORT = int(os.getenv("METRICS_PORT", "8000"))
 TRADES_PUBLISHED = Counter(
     "tradepulse_trades_total", "Trades published to Kafka", ["symbol"]
 )
+# Coinbase numbers each product's trades 1, 2, 3, ... so a jump in trade_id means
+# trades were missed (e.g. while the socket was down) and a repeat means one was
+# delivered twice (e.g. the last_match replay after a reconnect).
+TRADE_GAPS = Counter(
+    "tradepulse_trade_gaps_total",
+    "Trades missing from the feed (trade_id jumped); detected, not backfilled", ["symbol"],
+)
+TRADE_DUPLICATES = Counter(
+    "tradepulse_trade_duplicates_total",
+    "Trades seen again (trade_id not above the last one); not published", ["symbol"],
+)
+DELIVERY_FAILURES = Counter(
+    "tradepulse_delivery_failures_total", "Trades Kafka did not acknowledge"
+)
 
 # Live-ticker: the latest price per symbol is written to the raw_trades table
 # roughly once a second so the dashboard can show a live price between the
@@ -146,8 +160,31 @@ def build_producer() -> Producer:
     return Producer(conf)
 
 
+class GapTracker:
+    """Track the last trade_id per product to spot missed and repeated trades."""
+
+    def __init__(self) -> None:
+        self.last: dict[str, int] = {}
+
+    def observe(self, product: str, trade_id) -> int | None:
+        """Record a trade. Returns how many trade_ids were skipped since the last
+        one (0 when it follows on, or for a product's first trade), or None when
+        the id is not above the last one: a repeat that must not be published."""
+        if not isinstance(trade_id, int) or isinstance(trade_id, bool):
+            return 0
+        last = self.last.get(product)
+        if last is not None and trade_id <= last:
+            return None
+        self.last[product] = trade_id
+        return 0 if last is None else trade_id - last - 1
+
+
+_gaps = GapTracker()
+
+
 def _on_delivery(err, msg) -> None:
     if err is not None:
+        DELIVERY_FAILURES.inc()
         log.error("delivery failed key=%s: %s", msg.key(), err)
 
 
@@ -225,6 +262,16 @@ def handle_message(raw: str, producer: Producer, meter: ThroughputMeter) -> None
         except (KeyError, ValueError) as exc:
             log.warning("malformed match message (%s): %.200s", exc, raw)
             return
+        symbol, trade_id = record["symbol"], record["trade_id"]
+        missing = _gaps.observe(symbol, trade_id)
+        if missing is None:
+            TRADE_DUPLICATES.labels(symbol).inc()
+            log.info("skipping repeated trade %s %s", symbol, trade_id)
+            return
+        if missing:
+            TRADE_GAPS.labels(symbol).inc(missing)
+            log.warning("%s: %d trade(s) missed before trade_id %s (not backfilled)",
+                        symbol, missing, trade_id)
         publish_trade(producer, record)
         meter.record(record["symbol"])
         TRADES_PUBLISHED.labels(record["symbol"]).inc()

@@ -5,7 +5,10 @@ Run from the /producer directory (so `producer` is importable):
     python -m unittest discover -t . -s tests -p 'test_*.py'
 """
 
+import json
 import unittest
+
+from prometheus_client import REGISTRY
 
 import producer
 from producer import drain_latest_trades, transform_match
@@ -90,6 +93,56 @@ class TestDrainLatestTrades(unittest.TestCase):
         )
         # no new trade -> nothing to write (previously the same row repeated)
         self.assertEqual(drain_latest_trades(), [])
+
+
+
+def _metric(name, **labels):
+    return REGISTRY.get_sample_value(name, labels) or 0.0
+
+
+class _FakeProducer:
+    def __init__(self):
+        self.sent = []
+
+    def produce(self, topic, key, value, on_delivery):
+        self.sent.append(json.loads(value))
+
+
+class _FakeMeter:
+    def record(self, symbol):
+        pass
+
+
+class TestGapTracker(unittest.TestCase):
+    def test_counts_skipped_ids_and_flags_repeats(self):
+        g = producer.GapTracker()
+        self.assertEqual(g.observe("BTC-USD", 1), 0)   # first trade: nothing to compare
+        self.assertEqual(g.observe("BTC-USD", 2), 0)
+        self.assertEqual(g.observe("BTC-USD", 5), 2)   # 3 and 4 were missed
+        self.assertIsNone(g.observe("BTC-USD", 5))     # repeat
+        self.assertIsNone(g.observe("BTC-USD", 4))     # behind the last one
+        self.assertEqual(g.observe("ETH-USD", 9), 0)   # products are independent
+
+    def test_handle_message_counts_gaps_and_skips_repeats(self):
+        producer._gaps = producer.GapTracker()
+        fake = _FakeProducer()
+        gaps = _metric("tradepulse_trade_gaps_total", symbol="SOL-USD")
+        dups = _metric("tradepulse_trade_duplicates_total", symbol="SOL-USD")
+        for trade_id in (1, 2, 5, 5):
+            msg = {**SAMPLE_MATCH, "product_id": "SOL-USD", "trade_id": trade_id}
+            producer.handle_message(json.dumps(msg), fake, _FakeMeter())
+        self.assertEqual([t["trade_id"] for t in fake.sent], [1, 2, 5])
+        self.assertEqual(_metric("tradepulse_trade_gaps_total", symbol="SOL-USD") - gaps, 2)
+        self.assertEqual(_metric("tradepulse_trade_duplicates_total", symbol="SOL-USD") - dups, 1)
+
+
+class TestDeliveryFailures(unittest.TestCase):
+    def test_failed_delivery_is_counted(self):
+        msg = type("Msg", (), {"key": lambda self: b"BTC-USD"})()
+        before = _metric("tradepulse_delivery_failures_total")
+        producer._on_delivery(None, msg)          # success: not counted
+        producer._on_delivery("timed out", msg)   # failure
+        self.assertEqual(_metric("tradepulse_delivery_failures_total") - before, 1)
 
 
 if __name__ == "__main__":
