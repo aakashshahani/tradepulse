@@ -46,6 +46,15 @@ def test_no_alert_exactly_at_threshold():
     assert build_alert("BTC-USD", WSTART, WEND, 100.0, 100.3, 0.3) is None
 
 
+def test_no_alert_when_the_move_equals_the_threshold_exactly():
+    # (100.3 - 100) / 100 * 100 is 0.29999999999999716 in floating point, so the test
+    # above is really "just below". Use the computed move itself as the threshold so
+    # the comparison is exactly equal: "exceeds" means strictly greater.
+    t = pct_change(100.0, 100.3)
+    assert build_alert("BTC-USD", WSTART, WEND, 100.0, 100.3, t) is None
+    assert build_alert("BTC-USD", WSTART, WEND, 100.0, 99.7, abs(pct_change(100.0, 99.7))) is None
+
+
 def test_alert_above_threshold_fields():
     alert = build_alert("BTC-USD", WSTART, WEND, 100.0, 100.42, 0.3)
     assert alert is not None

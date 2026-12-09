@@ -6,7 +6,8 @@ Kafka/stream needed.
     python -m pytest -q            # from the /spark_job directory
 """
 
-from datetime import datetime
+import random
+from datetime import datetime, timedelta
 
 from pyspark.sql.types import (
     DoubleType,
@@ -101,3 +102,39 @@ def test_same_timestamp_tiebreak_by_trade_id(spark):
     assert row["close"] == 199.0  # trade_id 21
     assert row["high"] == 200.0
     assert row["low"] == 100.0
+
+
+def test_ts_decides_before_trade_id(spark):
+    # trade_id order disagrees with time order: the open is the earliest trade by
+    # time even though it has the highest id, and the close the latest by time.
+    rows = [
+        ("BTC-USD", datetime(2026, 7, 1, 10, 12, 5), 100.0, 1.0, 50),
+        ("BTC-USD", datetime(2026, 7, 1, 10, 12, 30), 110.0, 1.0, 40),
+        ("BTC-USD", datetime(2026, 7, 1, 10, 12, 50), 90.0, 1.0, 30),
+    ]
+    row = _candles(spark, rows)[("BTC-USD", datetime(2026, 7, 1, 10, 12, 0))]
+    assert (row["open"], row["close"]) == (100.0, 90.0)
+
+
+def test_many_way_tie_picks_the_exact_trade_id(spark):
+    # Five trades share the first and five the last timestamp, and neither winner
+    # arrives first or last, so first-seen or last-seen tie-breaking would be wrong.
+    t0, t1 = datetime(2026, 7, 1, 10, 12, 0), datetime(2026, 7, 1, 10, 12, 59)
+    rows = [("BTC-USD", t0, 100.0 + i, 1.0, i) for i in (13, 11, 10, 14, 12)]
+    rows += [("BTC-USD", t1, 200.0 + i, 1.0, i) for i in (23, 21, 25, 22, 24)]
+    row = _candles(spark, rows)[("BTC-USD", t0)]
+    assert row["open"] == 110.0   # trade_id 10
+    assert row["close"] == 225.0  # trade_id 25
+
+
+def test_shuffled_arrival_order_gives_the_same_candle(spark):
+    base = datetime(2026, 7, 1, 10, 12, 0)
+    rows = [("BTC-USD", base + timedelta(seconds=i), 100.0 + (i * 7) % 13, 0.5, 1000 + i)
+            for i in range(60)]
+    expected = _candles(spark, rows)[("BTC-USD", base)]
+    assert (expected["open"], expected["close"]) == (100.0, 100.0 + (59 * 7) % 13)
+    for seed in range(3):
+        shuffled = rows[:]
+        random.Random(seed).shuffle(shuffled)
+        got = _candles(spark, shuffled)[("BTC-USD", base)]
+        assert got.asDict() == expected.asDict()
