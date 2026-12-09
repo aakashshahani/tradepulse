@@ -27,6 +27,7 @@ env/
 *.log
 
 # --- Editors / OS ---
+.claude/
 .idea/
 .vscode/
 *.swp

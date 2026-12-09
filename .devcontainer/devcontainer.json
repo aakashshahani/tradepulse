@@ -4,11 +4,16 @@
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {}
   },
-  "forwardPorts": [8501],
+  "hostRequirements": { "cpus": 4, "memory": "8gb" },
+  "forwardPorts": [8501, 3000],
   "portsAttributes": {
     "8501": {
       "label": "TradePulse dashboard",
       "onAutoForward": "openPreview"
+    },
+    "3000": {
+      "label": "Grafana",
+      "onAutoForward": "notify"
     }
   },
   "onCreateCommand": "cp -n .env.example .env || true",
