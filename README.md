@@ -127,7 +127,7 @@ tradepulse/
   close when another symbol's trades push the watermark forward. The cost is that
   a candle lands about a minute after its window ends. It's an env var
   (`WATERMARK_DELAY`) if you want it tighter.
-- **Kafka keeps its log on a volume.** Spark's checkpoint records how far it read in each partition, so the log it points into has to survive restarts too. With the log inside the container, `docker compose down` and `up` recreated the topic from offset 0 and Spark refused to run (see "Things that went wrong"). `down -v` wipes both together.
+- **Kafka keeps its log on a volume.** Spark's checkpoint records how far it read in each partition, so the log it points into has to survive restarts too. With the log inside the container, `docker compose down` and `up` recreated the topic from offset 0 and Spark refused to run (see "Things that went wrong"). `down -v` wipes both together. The log keeps 3 days or 1 GB per partition, whichever comes first, and that is also the longest Spark can be down and still catch up.
 - **Partition pre-creation.** `trades.raw` is created with 6 partitions by a
   one-shot `kafka-init` service instead of relying on auto-creation (which makes
   one partition). Keying by symbol preserves per-symbol ordering regardless, and

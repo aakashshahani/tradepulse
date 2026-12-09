@@ -39,6 +39,12 @@ services:
       # been lost") because its checkpoint points past the new end. Persisting
       # the log keeps the two consistent; `down -v` wipes both together.
       KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # Keep 3 days, and at most 1 GiB per partition, whichever comes first, so the
+      # log can't fill the disk. This is also how long Spark can be down: if its
+      # checkpointed offset falls off the log it stops with "Some data may have
+      # been lost" (failOnDataLoss) until the checkpoint is reset.
+      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_LOG_RETENTION_BYTES: 1073741824
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
     volumes:
       - kafka_data:/var/lib/kafka/data
