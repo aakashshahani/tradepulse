@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timezone
+from html import escape
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -263,7 +264,7 @@ def price_card(symbol: str, price: float, change_pct, minutes: int, spark_html: 
         else '<div class="sublabel">last close</div>'
     )
     return (
-        f'<div class="tp-card"><div class="label">{symbol}</div>'
+        f'<div class="tp-card"><div class="label">{escape(symbol)}</div>'
         f'<div class="value">${price:,.2f}</div>'
         f"{sublabel}{delta_html}{spark_html}</div>"
     )
@@ -294,7 +295,7 @@ def render_metrics(engine, last_ts):
         rows = kf[kf["symbol"] == symbol]
         if rows.empty:
             col.markdown(
-                f'<div class="tp-card"><div class="label">{symbol}</div>'
+                f'<div class="tp-card"><div class="label">{escape(symbol)}</div>'
                 f'<div class="value muted">no data</div>'
                 f'<div class="sublabel">waiting</div></div>',
                 unsafe_allow_html=True,
@@ -442,7 +443,7 @@ def render_chart(engine):
     move = (last_close - first_open) / first_open * 100 if first_open else 0.0
     cls = "up" if move >= 0 else "down"
     st.markdown(
-        f'<div class="tp-sub"><b style="color:#f8fafc;font-size:1rem">{symbol}</b> &nbsp; '
+        f'<div class="tp-sub"><b style="color:#f8fafc;font-size:1rem">{escape(symbol)}</b> &nbsp; '
         f'${last_close:,.2f} &nbsp; '
         f'<span class="{cls}">{move:+.2f}% over {tf_label}</span> &nbsp;·&nbsp; '
         f'{len(df)} candles · times UTC</div>',
@@ -473,9 +474,10 @@ def render_alerts(engine):
         html.append(
             f'<div class="tp-alert">'
             f'<div class="tp-badge {cls}"><span class="{cls}">{arrow} {a["pct_change"]:+.2f}%</span></div>'
-            f'<div class="sym">{a["symbol"]}</div>'
+            # rows come from the database: escape before they go into raw HTML
+            f'<div class="sym">{escape(str(a["symbol"]))}</div>'
             f'<div class="time">{ts} · ${float(a["price"]):,.2f}</div>'
-            f'<div class="msg">{a["message"]}</div>'
+            f'<div class="msg">{escape(str(a["message"]))}</div>'
             f'</div>'
         )
     st.markdown("".join(html), unsafe_allow_html=True)
