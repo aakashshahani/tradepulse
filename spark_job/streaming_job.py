@@ -504,6 +504,17 @@ COUNTED_BATCHES_DDL = (
 )
 
 
+def write_dlq(batch_df: DataFrame) -> None:
+    """Publish a batch's original payloads to the dead-letter topic."""
+    (
+        batch_df.selectExpr("CAST(NULL AS STRING) AS key", "raw_json AS value")
+        .write.format("kafka")
+        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
+        .option("topic", DLQ_TOPIC)
+        .save()
+    )
+
+
 def make_malformed_logger():
     """Count malformed records per batch: log them and add to the cumulative
     pipeline_metrics counter the dashboard reads. The counter is claimed per batch
@@ -522,13 +533,7 @@ def make_malformed_logger():
 
         # Dead-letter the original payloads to trades.dlq for inspection/replay.
         try:
-            (
-                batch_df.selectExpr("CAST(NULL AS STRING) AS key", "raw_json AS value")
-                .write.format("kafka")
-                .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
-                .option("topic", DLQ_TOPIC)
-                .save()
-            )
+            write_dlq(batch_df)
         except Exception:
             log.error("batch %s: could not write to the DLQ; failing the batch", batch_id)
             batch_df.unpersist()

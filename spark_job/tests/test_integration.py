@@ -132,10 +132,11 @@ def test_malformed_counter_counts_a_replayed_batch_once(spark, monkeypatch):
             "POSTGRES_DB": "tradepulse",
             "POSTGRES_USER": "tradepulse",
             "POSTGRES_PASSWORD": "pw",
-            # no broker in this test: the DLQ write fails and is logged, as designed
-            "KAFKA_BOOTSTRAP_SERVERS": "127.0.0.1:1",
         }.items():
             monkeypatch.setattr(streaming_job, attr, val)
+        # no broker in this test, and a failed DLQ write now fails the batch
+        # (test_sink_errors covers that), so stand the DLQ in for a no-op here
+        monkeypatch.setattr(streaming_job, "write_dlq", lambda df: None)
 
         bad = spark.createDataFrame([("not json",), ('{"price": -1}',)], "raw_json STRING")
         log_malformed = streaming_job.make_malformed_logger()
