@@ -4,5 +4,5 @@
   "duplicates": 0,
   "gap_minutes": 0,
   "down_seconds": 75,
-  "note": "Measured on 6 December 2026 with scripts/demo_recovery.sh: the Spark job was killed and left down for 75 seconds while trades kept landing in Kafka, so a window closed while it was dead. Restarted, it read the backlog from its checkpointed offsets: every minute is present and none is written twice."
+  "note": "Measured on 6 December 2026 with scripts/demo_recovery.sh: the Spark job was killed and left down for 75 seconds while trades kept landing in Kafka, so a window closed while it was dead. Restarted, it read the backlog from its checkpointed offsets: every minute is present between each symbol's first and last candle. A second row for a minute is impossible (a unique key), so a duplicate count is not evidence and is no longer shown. The demo now also recomputes each candle from the trades in Kafka; that check has not been re-run yet."
 }

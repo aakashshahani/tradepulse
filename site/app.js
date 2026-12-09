@@ -287,7 +287,7 @@ if (recovery) {
   document.getElementById("recovery-card").innerHTML = [
     [recovery.candles_before, "candles before the kill"],
     [recovery.candles_after, "candles after restart"],
-    [recovery.duplicates, "duplicate candles"],
+    [recovery.down_seconds, "seconds Spark was down"],
     [recovery.gap_minutes, "missing minutes"],
   ].map(([n, l]) => `<div class="cell"><div class="n">${n}</div><div class="l">${l}</div></div>`).join("");
   document.querySelector("[data-recovery-note]").textContent = recovery.note;

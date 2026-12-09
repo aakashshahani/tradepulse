@@ -195,7 +195,9 @@ You can watch this happen:
 bash scripts/demo_recovery.sh
 ```
 
-It kills `spark_job`, leaves it down for 75 seconds so a window closes while it's dead (trades keep landing in Kafka), restarts it, waits until candles pass the outage, and fails unless there are no duplicate candles and no missing minutes. Measured on 6 December 2026: 39 candles before, 48 after, 0 duplicates, 0 missing minutes.
+It kills `spark_job`, leaves it down for 75 seconds so a window closes while it's dead (trades keep landing in Kafka), restarts it, and fails if Spark doesn't write a candle past the outage within 5 minutes. Then it reads every trade back out of Kafka, rebuilds each 1-minute candle from them in plain Python (`scripts/recovery_check.py`), and compares open, high, low, close and volume with what Spark wrote, for every window from the minute before the kill to the latest closed one. Any difference, or a minute with trades but no candle, fails the run and prints the rows. `TAMPER=1` changes one candle's volume before the comparison to show the check can fail.
+
+Measured on 6 December 2026 with the earlier version of the script: 39 candles before, 48 after, 0 missing minutes between each symbol's first and last candle. That version also reported 0 duplicates, which proves nothing: the table's unique key on (symbol, window start) makes a second row for a minute impossible. The comparison against Kafka is newer and I haven't re-run it with the stack up yet.
 
 One property to know: on a cold start (no checkpoint) Spark reads from the latest offsets, so the first candle covers only the part of its minute after the job started. After that every candle is complete.
 
@@ -219,7 +221,7 @@ Coverage (8 producer tests, 17 Spark tests): `transform_match` and its value che
 - **The "read-only" dashboard could write.** It connected as the database owner. Its sessions are now read-only at the database level.
 - **Every port listened on the network.** Kafka (no auth), Postgres, Prometheus and Grafana (admin/admin by default) were published on all interfaces. They bind to localhost now.
 - **The logs were mostly noise.** py4j logged every JVM call at INFO, several a second, and Spark's console progress bar was interleaved into the container log.
-- **The recovery demo checked half of the claim.** It looked for duplicates but not for missing minutes, after a fixed wait that didn't always span a window close.
+- **The recovery demo couldn't fail.** It counted duplicate candles on a table where the unique key makes them impossible, and if Spark never came back the wait loop ran out silently and the script still passed. It now fails on a timeout and compares every candle with one rebuilt from the trades in Kafka.
 - **Building the site turned up a Coinbase quirk.** Comparing candles built from the trade feed with Coinbase's own candle API, ETH and SOL match exactly, but for BTC the trades are identical (volume equal to 8 decimals) while Coinbase's candle sometimes reports a slightly different open, low or close. The site shows the size of the difference instead of calling it a match.
 
 ## Future work
