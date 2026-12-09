@@ -93,6 +93,10 @@ tradepulse/
 ├── producer/               # Coinbase to Kafka bridge (+ tests)
 ├── spark_job/              # Spark candle + alert job (+ tests)
 ├── dashboard/              # Streamlit dashboard
+├── monitoring/             # Prometheus scrape config, Grafana dashboard
+├── scripts/                # crash-recovery demo and its Kafka comparison (+ tests)
+├── site/                   # the browser version on the live site (+ node tests)
+├── docs/architecture.md    # the design decisions in more depth
 └── .github/workflows/ci.yml
 ```
 

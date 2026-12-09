@@ -1,6 +1,8 @@
--- TradePulse schema (Phase 1)
+-- TradePulse schema.
 -- Loaded by the postgres container on first startup via
--- /docker-entrypoint-initdb.d. Phase 3+ writes into these tables.
+-- /docker-entrypoint-initdb.d, so a change here only applies to a fresh volume
+-- (`docker compose down -v`). The Spark job writes candles, alerts and the
+-- counters; the producer writes raw_trades; the dashboard only reads.
 
 -- OHLCV candles aggregated per symbol per time window.
 CREATE TABLE IF NOT EXISTS candles (

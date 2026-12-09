@@ -1,11 +1,12 @@
-"""TradePulse Coinbase bridge producer (Phase 2).
+"""TradePulse producer: the bridge from Coinbase to Kafka.
 
 Connects to Coinbase's public Exchange WebSocket feed, transforms each
 `match` (trade) event into our own JSON schema, and republishes it to the
 Kafka topic `trades.raw`. Survives disconnects via exponential backoff with
-jitter, and shuts down cleanly on SIGINT/SIGTERM.
-
-No producer/dashboard/Spark logic here; this phase is the bridge only.
+jitter, and shuts down cleanly on SIGINT/SIGTERM. Counts gaps and repeats in
+Coinbase's per-product trade_id (gaps are detected, not backfilled), exports
+Prometheus metrics, and writes each symbol's latest price to Postgres about once
+a second for the dashboard's live ticker.
 """
 
 from __future__ import annotations

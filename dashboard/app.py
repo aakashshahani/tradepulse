@@ -1,4 +1,4 @@
-"""TradePulse dashboard (Phase 5).
+"""TradePulse dashboard.
 
 Read-only Streamlit dashboard over the Postgres candles/alerts tables. Per
 symbol it shows a candlestick + volume chart with moving-average and VWAP

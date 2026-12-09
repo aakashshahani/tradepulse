@@ -1,8 +1,8 @@
-"""TradePulse candle aggregation (Phase 3).
+"""TradePulse Spark job: trades in, candles and alerts out.
 
 PySpark Structured Streaming job that reads trades from Kafka (`trades.raw`),
-computes 1-minute OHLC candles per symbol, and writes finalized candles to
-Postgres.
+computes 1-minute OHLC candles per symbol, derives volatility alerts, and writes
+both to Postgres. Malformed or out-of-contract trades go to the `trades.dlq` topic.
 
 Design notes
 ------------
@@ -17,12 +17,11 @@ trades per micro-batch would fragment candles. Instead:
   volume= sum(size)
 
 With withWatermark + append output mode, Spark emits each window's candle once,
-after the watermark confirms it is final. foreachBatch is then used only as the
-JDBC sink (Structured Streaming has no built-in JDBC sink), doing a plain
-INSERT/append. A second lightweight query logs malformed-record counts per
-micro-batch.
-
-No alert derivation or dashboard here; this phase is candle aggregation only.
+after the watermark confirms it is final. foreachBatch is the Postgres sink
+(Structured Streaming has none built in): psycopg2 inserts each batch's candles
+and any alerts in one transaction with ON CONFLICT DO NOTHING, so a batch replayed
+after a crash is a no-op. Processing is at-least-once; the sink makes it idempotent.
+A second query dead-letters malformed records and counts them once per batch.
 """
 
 from __future__ import annotations
