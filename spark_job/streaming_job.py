@@ -27,6 +27,7 @@ No alert derivation or dashboard here; this phase is candle aggregation only.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -96,7 +97,8 @@ LATE_ROWS_DROPPED = Counter(
     "tradepulse_spark_late_rows_dropped_total",
     "Rows dropped because they arrived behind the watermark", ["query"],
 )
-_last_batch: dict = {}
+# {query id -> name}, filled in once the queries start; read by the listener.
+QUERY_NAMES: dict = {}
 WINDOW_DURATION = os.getenv("WINDOW_DURATION", "1 minute")
 WATERMARK_DELAY = os.getenv("WATERMARK_DELAY", "1 minute")
 
@@ -155,14 +157,24 @@ def touch_heartbeat() -> None:
 
 
 class HeartbeatListener(StreamingQueryListener):
-    """Touch the heartbeat file and record Prometheus metrics on every
-    micro-batch progress event."""
+    """Touch the heartbeat file on every micro-batch progress event and count the
+    batch's late rows. The listener sees every completed batch, so each is counted
+    exactly once (polling lastProgress can skip a batch when two finish between polls).
+    """
+
+    def __init__(self, names: dict | None = None):
+        self.names = QUERY_NAMES if names is None else names
 
     def onQueryStarted(self, event):
         touch_heartbeat()
 
     def onQueryProgress(self, event):
         touch_heartbeat()
+        try:
+            progress = json.loads(event.progress.json)
+            record_progress(self.names.get(str(event.progress.id), "query"), progress)
+        except Exception as exc:  # noqa: BLE001 - metrics must never crash the job
+            warn_once("late-row count", exc)
 
     def onQueryIdle(self, event):
         touch_heartbeat()
@@ -198,15 +210,28 @@ def update_query_metrics(spark: SparkSession, names: dict) -> None:
         dur = (p.get("durationMs") or {}).get("triggerExecution")
         if dur is not None:
             BATCH_DURATION_MS.labels(name).set(_num(dur))
-        # lastProgress is polled more often than batches complete: count each batch once
-        batch = p.get("batchId")
-        if batch is not None and _last_batch.get(query.id) != batch:
-            _last_batch[query.id] = batch
-            late = sum(_num(op.get("numRowsDroppedByWatermark"))
-                       for op in p.get("stateOperators") or [])
-            if late:
-                LATE_ROWS_DROPPED.labels(name).inc(late)
-                log.warning("batch %s: %d trade(s) arrived behind the watermark", batch, int(late))
+
+
+def record_progress(name: str, progress: dict) -> int:
+    """Add one completed batch's watermark drops to the late-rows counter."""
+    late = int(sum(_num(op.get("numRowsDroppedByWatermark"))
+                   for op in progress.get("stateOperators") or []))
+    if late:
+        LATE_ROWS_DROPPED.labels(name).inc(late)
+        log.warning("batch %s: %d trade(s) arrived behind the watermark",
+                    progress.get("batchId"), late)
+    return late
+
+
+_warned: set = set()
+
+
+def warn_once(what: str, exc: Exception) -> None:
+    """Log a metrics failure once per distinct error instead of swallowing it."""
+    key = (what, type(exc).__name__, str(exc))
+    if key not in _warned:
+        _warned.add(key)
+        log.warning("%s failed (logged once): %r", what, exc)
 
 
 def start_metrics_thread(spark: SparkSession, names: dict) -> None:
@@ -214,8 +239,8 @@ def start_metrics_thread(spark: SparkSession, names: dict) -> None:
         while True:
             try:
                 update_query_metrics(spark, names)
-            except Exception:  # noqa: BLE001 - metrics must never crash the job
-                pass
+            except Exception as exc:  # noqa: BLE001 - metrics must never crash the job
+                warn_once("metrics poll", exc)
             time.sleep(5)
 
     threading.Thread(target=loop, daemon=True).start()
@@ -543,8 +568,8 @@ def main() -> None:
         .start()
     )
 
-    query_names = {candle_query.id: "candles", malformed_query.id: "malformed"}
-    start_metrics_thread(spark, query_names)
+    QUERY_NAMES.update({candle_query.id: "candles", malformed_query.id: "malformed"})
+    start_metrics_thread(spark, QUERY_NAMES)
     log.info("streaming started; awaiting termination")
     spark.streams.awaitAnyTermination()
 
