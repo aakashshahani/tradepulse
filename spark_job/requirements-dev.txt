@@ -1,0 +1,4 @@
+# Test-only dependencies; the runtime image installs requirements.txt alone.
+-r requirements.txt
+pytest>=9.0.3,<10
+testcontainers[postgres]>=4,<5

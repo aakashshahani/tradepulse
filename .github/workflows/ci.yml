@@ -2,11 +2,20 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,6 +34,7 @@ jobs:
 
   test-producer:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,6 +49,7 @@ jobs:
 
   test-spark:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -49,14 +60,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: spark_job/requirements.txt
-      - run: pip install -r spark_job/requirements.txt
+          cache-dependency-path: spark_job/requirements*.txt
+      - run: pip install -r spark_job/requirements-dev.txt
       - name: pytest (unit, plus Postgres integration via testcontainers)
         working-directory: spark_job
         run: python -m pytest -q
 
   test-site:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -67,6 +79,7 @@ jobs:
 
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -74,10 +87,11 @@ jobs:
           python-version: "3.12"
       - run: pip install pip-audit==2.10.1
       - name: Known vulnerabilities in any service's dependencies
-        run: pip-audit -r producer/requirements.txt -r spark_job/requirements.txt -r dashboard/requirements.txt
+        run: pip-audit -r producer/requirements.txt -r spark_job/requirements-dev.txt -r dashboard/requirements.txt
 
   images:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Build every service image

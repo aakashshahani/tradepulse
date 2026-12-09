@@ -219,11 +219,17 @@ One property to know: on a cold start (no checkpoint) Spark reads from the lates
 # producer
 cd producer && pip install -r requirements.txt pytest && python -m pytest -q
 
-# spark_job (needs a JDK 17)
-cd spark_job && pip install -r requirements.txt && python -m pytest -q
+# spark_job (needs Java 17 or 21; newer JDKs break Hadoop's file system calls)
+cd spark_job && pip install -r requirements-dev.txt && python -m pytest -q
+
+# the recovery demo's Kafka comparison, and the site's candle logic
+python -m unittest discover -s scripts/tests
+node --test site/test/*.test.mjs
 ```
 
-Coverage (8 producer tests, 17 Spark tests): `transform_match` and its value checks, and the live-price flush (producer); OHLC picking and the `(ts, trade_id)` tie-break, `pct_change` and the alert threshold boundary, and the malformed-row filter (spark_job). Two integration tests start Postgres with testcontainers: the real sink writes candles and alerts and a replayed batch is a no-op, and a replayed malformed batch is counted once. CI (GitHub Actions) runs ruff, both suites, `pip-audit` over every service's requirements, validates the compose file and builds every image.
+On Windows, set `PYSPARK_PYTHON` to the venv's `python.exe` before running the Spark tests. The streaming test skips there unless Hadoop's winutils is set up (`HADOOP_HOME`); CI runs it on Linux.
+
+Coverage: `transform_match` and its value checks, trade_id gap and repeat counting, delivery failures and the live-price flush (producer); OHLC picking with shuffled arrival, the `(ts, trade_id)` order and many-way ties, `pct_change` and the exact alert threshold, the malformed-row filter including values too large for Postgres, late-row counting, Postgres retries and a failed DLQ write (spark_job). One streaming test runs the real watermark: no candle before the watermark passes the window, one after, and a late trade dropped and reported. Two integration tests start Postgres with testcontainers: the real sink writes candles and alerts and a replayed batch is a no-op, and a replayed malformed batch is counted once. CI (GitHub Actions) runs ruff, all of the above, `pip-audit` over every service's requirements, validates the compose file and builds every image.
 
 ## Things that went wrong
 
