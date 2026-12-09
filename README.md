@@ -22,7 +22,7 @@ stack runs from a single `docker compose up`.
 
 ## In plain English
 
-Every few milliseconds someone buys or sells bitcoin on Coinbase, and Coinbase broadcasts each trade publicly. TradePulse listens to that stream for three coins, queues every trade in Kafka (a durable log other programs can read at their own pace), and has Spark turn the trades into one-minute summaries ("candles": the first, highest, lowest and last price, and the volume), flagging any minute where the price moved more than 0.3%. The results land in Postgres and on a live dashboard. The interesting part is doing that correctly while trades arrive late and out of order and any piece after Kafka can crash: no minute counted twice, and no trade that reached Kafka left out. Trades missed while the Coinbase connection itself is down can't be recovered from the live feed; the producer spots them (Coinbase numbers each trade) and counts them, but doesn't backfill them.
+Every few milliseconds someone buys or sells bitcoin on Coinbase, and Coinbase broadcasts each trade publicly. TradePulse listens to that stream for three coins, queues every trade in Kafka (a durable log other programs can read at their own pace), and has Spark turn the trades into one-minute summaries ("candles": the first, highest, lowest and last price, and the volume), flagging any minute where the price moved more than 0.3% from its open to its close. The results land in Postgres and on a live dashboard. The interesting part is doing that correctly while trades arrive late and out of order and any piece after Kafka can crash: no minute counted twice, and no trade that reached Kafka left out. Trades missed while the Coinbase connection itself is down can't be recovered from the live feed; the producer spots them (Coinbase numbers each trade) and counts them, but doesn't backfill them.
 
 ## Architecture
 
@@ -215,7 +215,7 @@ It kills `spark_job`, leaves it down for 75 seconds so a window closes while it'
 
 Measured on 6 December 2026 with the earlier version of the script: 39 candles before, 48 after, 0 missing minutes between each symbol's first and last candle. That version also reported 0 duplicates, which proves nothing: the table's unique key on (symbol, window start) makes a second row for a minute impossible. The comparison against Kafka is newer and I haven't re-run it with the stack up yet.
 
-One property to know: on a cold start (no checkpoint) Spark reads from the latest offsets, so the first candle covers only the part of its minute after the job started. After that every candle is complete.
+One property to know: on a cold start (no checkpoint) Spark reads from the latest offsets, so the first candle covers only the part of its minute after the job started. After that every candle is complete. Because the insert skips a minute that already has a row, re-reading Kafka from an earlier offset won't repair that first candle; delete it (or `TRUNCATE candles`) before a replay.
 
 ## Testing
 
