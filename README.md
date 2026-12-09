@@ -234,7 +234,7 @@ Coverage (8 producer tests, 17 Spark tests): `transform_match` and its value che
 - **Every port listened on the network.** Kafka (no auth), Postgres, Prometheus and Grafana (admin/admin by default) were published on all interfaces. They bind to localhost now.
 - **The logs were mostly noise.** py4j logged every JVM call at INFO, several a second, and Spark's console progress bar was interleaved into the container log.
 - **The recovery demo couldn't fail.** It counted duplicate candles on a table where the unique key makes them impossible, and if Spark never came back the wait loop ran out silently and the script still passed. It now fails on a timeout and compares every candle with one rebuilt from the trades in Kafka.
-- **Building the site turned up a Coinbase quirk.** Comparing candles built from the trade feed with Coinbase's own candle API, ETH and SOL match exactly, but for BTC the trades are identical (volume equal to 8 decimals) while Coinbase's candle sometimes reports a slightly different open, low or close. The site shows the size of the difference instead of calling it a match.
+- **Building the site turned up a Coinbase quirk.** Comparing candles built from the trade feed with Coinbase's own candle API, ETH and SOL match exactly, but for BTC the volume is equal to 8 decimals while Coinbase's candle sometimes reports a slightly different open, low or close. I haven't established why. The site shows the size of the difference instead of calling it a match.
 
 ## Future work
 

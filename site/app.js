@@ -9,9 +9,10 @@
 //   * a trade for a window that has already passed the watermark is dropped and counted;
 //   * a finalized candle whose open-to-close move exceeds 0.3% raises an alert.
 import * as d3 from "https://cdn.jsdelivr.net/npm/d3@7.9.0/+esm";
+import { WINDOW, applyBatch, classify, findRow, parseMatch } from "./logic.js";
 
 const SYMBOLS = ["BTC-USD", "ETH-USD", "SOL-USD"];
-const WINDOW = 60_000, DELAY = 60_000, BATCH = 5_000, ALERT_PCT = 0.3;
+const BATCH = 5_000, ALERT_PCT = 0.3, STALE = 15_000;
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const hhmm = d3.utcFormat("%H:%M");
 const hhmmss = d3.utcFormat("%H:%M:%S");
@@ -34,9 +35,11 @@ const S = {
 
 // ------------------------------------------------------------- the feed
 const statusEl = document.getElementById("status");
-let attempt = 0;
+let attempt = 0, lastMessage = 0, socket = null;
 function connect() {
   const ws = new WebSocket("wss://ws-feed.exchange.coinbase.com");
+  socket = ws;
+  lastMessage = performance.now();
   ws.onopen = () => {
     attempt = 0;
     ws.send(JSON.stringify({ type: "subscribe", product_ids: SYMBOLS, channels: ["matches", "heartbeat"] }));
@@ -44,59 +47,45 @@ function connect() {
     statusEl.className = "status ok";
   };
   ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.type !== "match") return;
-    const price = Number(m.price), size = Number(m.size), ts = Date.parse(m.time);
-    if (!(Number.isFinite(price) && price > 0 && Number.isFinite(size) && size > 0)
-        || !["buy", "sell"].includes(m.side) || !Number.isFinite(ts) || !SYMBOLS.includes(m.product_id)) {
-      S.bad++;
-      return;
-    }
-    if (S.firstTs === null) S.firstTs = ts;
-    S.pending.push({ sym: m.product_id, price, size, ts, id: Number(m.trade_id) });
-    S.last.set(m.product_id, price);
-    S.rate.get(m.product_id).push(performance.now());
+    lastMessage = performance.now();
+    let m;
+    try { m = JSON.parse(e.data); } catch { S.bad++; return; }
+    if (m?.type !== "match") return;
+    const t = parseMatch(m, SYMBOLS);
+    if (!t) { S.bad++; return; }
+    if (S.firstTs === null) S.firstTs = t.ts;
+    S.pending.push(t);
+    S.last.set(t.sym, t.price);
+    S.rate.get(t.sym).push(performance.now());
   };
-  ws.onclose = () => {
-    // jittered exponential backoff, capped at 30 s, like the producer
-    attempt++;
-    const delay = Math.random() * Math.min(30_000, 1000 * 2 ** (attempt - 1));
-    statusEl.textContent = `Disconnected; reconnecting in ${(delay / 1000).toFixed(1)} s`;
-    statusEl.className = "status bad";
-    setTimeout(connect, delay);
-  };
+  ws.onclose = () => reconnect("Disconnected");
 }
+function reconnect(why) {
+  // jittered exponential backoff, capped at 30 s, like the producer
+  attempt++;
+  const delay = Math.random() * Math.min(30_000, 1000 * 2 ** (attempt - 1));
+  statusEl.textContent = `${why}; reconnecting in ${(delay / 1000).toFixed(1)} s`;
+  statusEl.className = "status bad";
+  setTimeout(connect, delay);
+}
+// The heartbeat channel sends a message every second, so silence means the socket is
+// dead even if the browser hasn't noticed: drop it and reconnect.
+setInterval(() => {
+  if (socket && socket.readyState === WebSocket.OPEN && performance.now() - lastMessage > STALE) {
+    // don't wait for a close handshake that may never finish on a dead connection
+    const dead = socket;
+    socket = null;
+    dead.onmessage = dead.onclose = null;
+    dead.close();
+    reconnect("No data for 15 s");
+  }
+}, 5_000);
 
 // ----------------------------------------------------- the micro-batch
 function microBatch() {
   const batch = S.pending;
   S.pending = [];
-  for (const t of batch) {
-    S.trades++;
-    const start = Math.floor(t.ts / WINDOW) * WINDOW;
-    if (S.watermark !== null && start + WINDOW <= S.watermark) { S.late++; continue; }
-    const key = `${t.sym}|${start}`;
-    let c = S.open.get(key);
-    if (!c) {
-      c = { sym: t.sym, start, open: t, close: t, high: t.price, low: t.price, volume: 0, n: 0 };
-      S.open.set(key, c);
-    }
-    const before = (a, b) => a.ts < b.ts || (a.ts === b.ts && a.id < b.id);
-    if (before(t, c.open)) c.open = t;
-    if (before(c.close, t)) c.close = t;
-    c.high = Math.max(c.high, t.price);
-    c.low = Math.min(c.low, t.price);
-    c.volume += t.size;
-    c.n++;
-    if (S.maxTs === null || t.ts > S.maxTs) S.maxTs = t.ts;
-  }
-  // the watermark only advances between batches, from what this batch saw
-  if (S.maxTs !== null) S.watermark = Math.max(S.watermark ?? -Infinity, S.maxTs - DELAY);
-  for (const [key, c] of [...S.open]) {
-    if (c.start + WINDOW <= S.watermark) {
-      S.open.delete(key);
-      finalize(c);
-    }
+  for (const c of applyBatch(S, batch)) finalize(c);
   }
   render();
 }
@@ -125,28 +114,27 @@ async function verify(sym, candle, el, tries = 0) {
     const t = candle.start / 1000;
     const url = `https://api.exchange.coinbase.com/products/${sym}/candles?granularity=60&start=${t}&end=${t + 60}`;
     const rows = await fetch(url).then((r) => r.json());
-    const row = rows.find((r) => r[0] === t);
+    const row = findRow(rows, t);
     if (!row) {
       if (tries < 4) return setTimeout(() => verify(sym, candle, el, tries + 1), 15_000);
-      el.textContent = "Coinbase hasn't published this minute yet";
+      el.textContent = Array.isArray(rows)
+        ? "Coinbase hasn't published this minute yet"
+        : `Coinbase's candles API returned an error${rows?.message ? `: ${rows.message}` : ""}`;
       return;
     }
-    const [, low, high, open, close, vol] = row;
-    const same = [open === candle.o, high === candle.h, low === candle.l, close === candle.c];
-    if (same.every(Boolean)) {
-      el.textContent = `Matches Coinbase's candle (volume ${((candle.v / vol) * 100).toFixed(1)}% of theirs)`;
+    const r = classify(candle, row);
+    const pct = (x) => `${(x * 100).toFixed(3)}%`;
+    if (r.kind === "match") {
+      el.textContent = `Matches Coinbase's candle (volume ${r.volPct.toFixed(1)}% of theirs)`;
       el.className = "chk ok";
+    } else if (r.kind === "same-volume") {
+      // Seen on BTC: volume equal to 8 decimals, yet Coinbase's candle reports a slightly
+      // different open/low/close than its own trade feed. Why is not established.
+      el.textContent = `Same volume as Coinbase to 8 decimals, but its candle's ${r.names.join(", ")} differ by up to ${pct(r.worst)} (cause not established)`;
+      el.className = "chk";
     } else {
-      const names = ["open", "high", "low", "close"].filter((_, i) => !same[i]);
-      const worst = Math.max(...[[open, candle.o], [high, candle.h], [low, candle.l], [close, candle.c]]
-        .map(([a, b]) => Math.abs(a - b) / a));
-      const sameVolume = Math.abs(candle.v - vol) / vol < 1e-6;
-      // Seen on BTC: the trades are all there (volume equal to 8 decimals) yet Coinbase's
-      // candle reports a slightly different open/low/close than its own trade feed.
-      el.textContent = sameVolume
-        ? `Same trades as Coinbase (volume equal) but its candle's ${names.join(", ")} differ by up to ${(worst * 100).toFixed(3)}%: Coinbase's candle and its own trade feed disagree here`
-        : `Differs from Coinbase on ${names.join(", ")} by up to ${(worst * 100).toFixed(3)}%, volume ${((candle.v / vol) * 100).toFixed(1)}% of theirs: a trade missed by the socket or dropped behind the watermark`;
-      el.className = sameVolume ? "chk" : "chk diff";
+      el.textContent = `Differs from Coinbase on ${r.names.join(", ")} by up to ${pct(r.worst)}, volume ${r.volPct.toFixed(1)}% of theirs: a trade missed by the socket or dropped behind the watermark`;
+      el.className = "chk diff";
     }
   } catch {
     el.textContent = "Couldn't reach Coinbase's candles API to check";
@@ -263,7 +251,7 @@ function drawWatermark() {
   const first = Math.floor(start / WINDOW) * WINDOW;
   for (let s = first; s < end; s += WINDOW) {
     const final = S.watermark !== null && s + WINDOW <= S.watermark;
-    svg.append("rect").attr("x", x(Math.max(s, start))).attr("width", x(Math.min(s + WINDOW, end)) - x(Math.max(s, start)) - 3)
+    svg.append("rect").attr("x", x(Math.max(s, start))).attr("width", Math.max(0, x(Math.min(s + WINDOW, end)) - x(Math.max(s, start)) - 3))
       .attr("y", 40).attr("height", 60).attr("rx", 6)
       .attr("fill", final ? css("--up") : css("--open-bg")).attr("opacity", final ? 0.25 : 1)
       .attr("stroke", final ? "none" : css("--ink-3")).attr("stroke-dasharray", final ? null : "4 3");
