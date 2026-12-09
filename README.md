@@ -22,7 +22,7 @@ stack runs from a single `docker compose up`.
 
 ## In plain English
 
-Every few milliseconds someone buys or sells bitcoin on Coinbase, and Coinbase broadcasts each trade publicly. TradePulse listens to that stream for three coins, queues every trade in Kafka (a durable log other programs can read at their own pace), and has Spark turn the trades into one-minute summaries ("candles": the first, highest, lowest and last price, and the volume), flagging any minute where the price moved more than 0.3%. The results land in Postgres and on a live dashboard. The interesting part is doing that correctly while trades arrive late and out of order and any piece can crash: no minute counted twice, none silently lost.
+Every few milliseconds someone buys or sells bitcoin on Coinbase, and Coinbase broadcasts each trade publicly. TradePulse listens to that stream for three coins, queues every trade in Kafka (a durable log other programs can read at their own pace), and has Spark turn the trades into one-minute summaries ("candles": the first, highest, lowest and last price, and the volume), flagging any minute where the price moved more than 0.3%. The results land in Postgres and on a live dashboard. The interesting part is doing that correctly while trades arrive late and out of order and any piece after Kafka can crash: no minute counted twice, and no trade that reached Kafka left out. Trades missed while the Coinbase connection itself is down can't be recovered from the live feed; the producer spots them (Coinbase numbers each trade) and counts them, but doesn't backfill them.
 
 ## Architecture
 
@@ -112,10 +112,21 @@ tradepulse/
   `foreachBatch` + `psycopg2` `execute_values` with `ON CONFLICT DO NOTHING`. A
   bonus is that a candle and its derived alert commit in one transaction.
 - **Watermark + append instead of upsert.** With a 1-minute watermark and
-  `append` output mode, Spark emits each window's candle exactly once, after the
-  window is provably final. That keeps the write a plain `INSERT` with no
+  `append` output mode, Spark emits each window's candle once, after the
+  window is final under the watermark. That keeps the write a plain `INSERT` with no
   read-modify-write upsert and no last-writer-wins races. The `ON CONFLICT DO
   NOTHING` covers only the rare crash-between-write-and-checkpoint replay.
+  Processing is at-least-once (a batch can run twice after a crash) and the sink
+  is idempotent, so the table ends up the same as if it ran once.
+- **Why a one-minute watermark.** I measured how late trades actually arrive: in
+  a 100-second sample of 9,803 trades, the p99 gap between a trade's timestamp and
+  its arrival was 172 ms, the p99 out-of-order distance was 10 ms, and nothing
+  would have been dropped. A minute is far more than that needs. I kept it anyway
+  because the rare cases are the ones that matter: a stalled socket, a burst of
+  trades after the producer reconnects, or one quiet symbol whose window can only
+  close when another symbol's trades push the watermark forward. The cost is that
+  a candle lands about a minute after its window ends. It's an env var
+  (`WATERMARK_DELAY`) if you want it tighter.
 - **Kafka keeps its log on a volume.** Spark's checkpoint records how far it read in each partition, so the log it points into has to survive restarts too. With the log inside the container, `docker compose down` and `up` recreated the topic from offset 0 and Spark refused to run (see "Things that went wrong"). `down -v` wipes both together.
 - **Partition pre-creation.** `trades.raw` is created with 6 partitions by a
   one-shot `kafka-init` service instead of relying on auto-creation (which makes
@@ -145,10 +156,11 @@ tradepulse/
 
 ## Observability
 
-- **Healthchecks** on every service: producer and spark_job use a heartbeat file
-  (refreshed at most once a second while feed messages arrive / on each
-  streaming-progress event) checked by a Docker
-  `HEALTHCHECK`; postgres uses `pg_isready`; kafka uses the broker API.
+- **Healthchecks** on the five pipeline services: producer and spark_job use a
+  heartbeat file (refreshed at most once a second while feed messages arrive / on
+  each streaming-progress event) checked by a Docker `HEALTHCHECK`; the dashboard
+  checks Streamlit's health endpoint; postgres uses `pg_isready`; kafka uses the
+  broker API. The monitoring containers and the one-shot `kafka-init` have none.
 - **Throughput logging** in the producer: per-symbol trades/sec roughly every
   10s, so liveness is visible without a consumer.
 - **Malformed-record handling.** Records that fail parsing or break the schema's
@@ -181,7 +193,7 @@ consumer-group lag does not apply here.
 
 ## Fault tolerance
 
-The pipeline recovers from a mid-stream crash with no lost or duplicated candles.
+The pipeline recovers from a mid-stream crash of the Spark job without losing or doubling a candle: every trade that reached Kafka is read again from the checkpointed offsets. What it can't recover is a trade Coinbase sent while the producer was disconnected. Those are detected (a jump in Coinbase's per-product `trade_id` increments `tradepulse_trade_gaps_total`) and counted, not backfilled.
 Spark Structured Streaming checkpoints its Kafka offsets and window state to a
 persistent volume, so on restart it resumes from the last committed batch instead
 of reprocessing from scratch. The sink's `ON CONFLICT DO NOTHING` covers the one

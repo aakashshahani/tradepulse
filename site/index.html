@@ -80,7 +80,7 @@
       <p>
         A <strong>watermark</strong> says how late data may be. TradePulse tracks the latest event
         time seen and subtracts a minute; a window is final once the watermark passes its end, so
-        each candle is written exactly once. A trade for a window the watermark has already
+        each candle is written once. A replay after a crash is a no-op (an idempotent insert). A trade for a window the watermark has already
         passed is dropped and counted. Waiting longer would catch more stragglers and delay every candle; the minute is
         that trade-off.
       </p>
@@ -108,7 +108,7 @@
   <section class="pipeline" id="built">
     <h2>How it's built</h2>
     <ol class="steps">
-      <li><h3>Bridge</h3><p>An async Python producer reads Coinbase's WebSocket, validates each trade against a JSON Schema, and publishes it to Kafka keyed by symbol, with idempotence on and jittered reconnects.</p></li>
+      <li><h3>Bridge</h3><p>An async Python producer reads Coinbase's WebSocket, checks each trade's price, size and side against the rules in its JSON Schema contract, and publishes it to Kafka keyed by symbol, with idempotence on and jittered reconnects.</p></li>
       <li><h3>Kafka</h3><p>A single KRaft broker, no ZooKeeper; <code>trades.raw</code> pre-created with 6 partitions; keying by symbol keeps each market's trades in order.</p></li>
       <li><h3>Spark</h3><p>Structured Streaming parses against an explicit schema, sends bad records to a dead-letter topic, and builds 1-minute candles with a 1-minute watermark in append mode.</p></li>
       <li><h3>Postgres</h3><p>Candles and alerts committed in one transaction per batch, idempotent on replay; the dashboard's sessions are read-only.</p></li>

@@ -36,9 +36,13 @@ carry ZooKeeper's operational weight for a project that does not need it.
 The producer uses confluent-kafka, which wraps librdkafka (the C client). That
 buys real throughput and, more importantly here, first-class idempotent-producer
 support via `enable.idempotence`. kafka-python is pure Python, slower, and has
-historically lagged on newer broker features. When the client library is doing
-the heavy lifting of exactly-once semantics on the write path, you want the
-battle-tested C implementation underneath.
+historically lagged on newer broker features. Idempotence keeps a retried send
+from landing twice in a partition; when the client library carries that, you want
+the battle-tested C implementation underneath. It covers the producer-to-Kafka
+hop only. A trade Coinbase sent while the socket was down never reaches the
+producer; the producer spots those from the jump in Coinbase's per-product
+`trade_id` and counts them (`tradepulse_trade_gaps_total`) but does not backfill
+them.
 
 ## Decision 3: watermark + append, not upsert
 
@@ -49,11 +53,13 @@ late and out of order.
 
 Spark answers this with an **event-time watermark**. With a one-minute
 watermark, Spark holds a window open until it is confident no more trades for it
-will arrive, then emits the candle exactly once in **append** output mode. That
-single guarantee cascades into everything downstream: because each candle is
-emitted once and only once, and only when final, the database write can be a
-plain `INSERT`. No read-modify-write upsert, no last-writer-wins race, no
-partial candles ever hitting the table.
+will arrive, then emits the candle once, when final, in **append** output mode.
+That cascades into everything downstream: the database write only ever inserts.
+No read-modify-write upsert, no last-writer-wins race, no half-built candle
+written early and updated later. (Two caveats. A crash can replay the last batch,
+so processing is at-least-once and the insert has to be idempotent: see
+Decision 4. And on a cold start Spark reads from the latest offset, so the very
+first candle covers only part of its minute.)
 
 Open and close are the first and last trade in the window by time. Rather than
 sort, the job uses `min_by(price, (ts, trade_id))` and
@@ -70,7 +76,8 @@ database write and the checkpoint commit, a replay will retry that batch. The
 `INSERT` would then hit a duplicate key.
 
 So the sink uses psycopg2 with `execute_values` and
-`ON CONFLICT (symbol, window_start) DO NOTHING`. This is not an upsert (there is
+`ON CONFLICT (symbol, window_start) DO NOTHING`. This is what makes the write
+side safe: at-least-once processing into an idempotent sink. This is not an upsert (there is
 no `UPDATE`); it is a safe duplicate-skip that makes replay a no-op. A bonus of
 owning the connection: a candle and its derived alert are written in the same
 transaction, so they can never disagree.
