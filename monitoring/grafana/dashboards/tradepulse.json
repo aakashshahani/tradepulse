@@ -75,6 +75,41 @@
           "legendFormat": "trades.raw"
         }
       ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Data quality: late, missed and repeated trades (per 5 min)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 12 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(increase(tradepulse_spark_late_rows_dropped_total[5m]))",
+          "legendFormat": "late rows dropped by Spark"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (symbol) (increase(tradepulse_trade_gaps_total[5m]))",
+          "legendFormat": "trades missed by the feed {{symbol}}"
+        },
+        {
+          "refId": "C",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(increase(tradepulse_trade_duplicates_total[5m]))",
+          "legendFormat": "repeated trades skipped"
+        },
+        {
+          "refId": "D",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(increase(tradepulse_delivery_failures_total[5m]))",
+          "legendFormat": "Kafka delivery failures"
+        }
+      ]
     }
   ]
 }
