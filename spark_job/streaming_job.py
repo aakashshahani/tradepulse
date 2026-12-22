@@ -29,7 +29,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 import time
 from datetime import timezone
 from functools import reduce
@@ -92,6 +91,9 @@ NUM_INPUT_ROWS = Gauge(
 )
 # Trades that arrived after the watermark had passed their window: Spark drops them
 # from the aggregation, so this is the only trace they leave.
+ROWS_READ = Counter(
+    "tradepulse_spark_rows_total", "Rows read from Kafka since the job started", ["query"]
+)
 LATE_ROWS_DROPPED = Counter(
     "tradepulse_spark_late_rows_dropped_total",
     "Rows dropped because they arrived behind the watermark", ["query"],
@@ -156,8 +158,8 @@ def touch_heartbeat() -> None:
 
 
 class HeartbeatListener(StreamingQueryListener):
-    """Touch the heartbeat file on every micro-batch progress event and count the
-    batch's late rows. The listener sees every completed batch, so each is counted
+    """Touch the heartbeat file on every micro-batch progress event and put the batch
+    into the metrics. The listener sees every completed batch, so each is counted
     exactly once (polling lastProgress can skip a batch when two finish between polls).
     """
 
@@ -173,7 +175,7 @@ class HeartbeatListener(StreamingQueryListener):
             progress = json.loads(event.progress.json)
             record_progress(self.names.get(str(event.progress.id), "query"), progress)
         except Exception as exc:  # noqa: BLE001 - metrics must never crash the job
-            warn_once("late-row count", exc)
+            warn_once("batch metrics", exc)
 
     def onQueryIdle(self, event):
         touch_heartbeat()
@@ -191,28 +193,21 @@ def _num(value) -> float:
     return 0.0 if f != f else f  # f != f is True only for NaN
 
 
-def update_query_metrics(spark: SparkSession, names: dict) -> None:
-    """Read each active query's lastProgress (a dict in PySpark) into the gauges.
+def record_progress(name: str, progress: dict) -> int:
+    """Put one completed batch into the metrics. Returns its late rows.
 
     Queries are labelled via a {query id -> name} map rather than queryName,
     because naming the query triggers an NPE in the Kafka source's progress
     metrics on this Spark/connector version.
     """
-    for query in spark.streams.active:
-        p = query.lastProgress
-        if not p:
-            continue
-        name = names.get(query.id, "query")
-        NUM_INPUT_ROWS.labels(name).set(_num(p.get("numInputRows")))
-        INPUT_RATE.labels(name).set(_num(p.get("inputRowsPerSecond")))
-        PROCESSED_RATE.labels(name).set(_num(p.get("processedRowsPerSecond")))
-        dur = (p.get("durationMs") or {}).get("triggerExecution")
-        if dur is not None:
-            BATCH_DURATION_MS.labels(name).set(_num(dur))
-
-
-def record_progress(name: str, progress: dict) -> int:
-    """Add one completed batch's watermark drops to the late-rows counter."""
+    rows = _num(progress.get("numInputRows"))
+    ROWS_READ.labels(name).inc(rows)
+    NUM_INPUT_ROWS.labels(name).set(rows)
+    INPUT_RATE.labels(name).set(_num(progress.get("inputRowsPerSecond")))
+    PROCESSED_RATE.labels(name).set(_num(progress.get("processedRowsPerSecond")))
+    duration = (progress.get("durationMs") or {}).get("triggerExecution")
+    if duration is not None:
+        BATCH_DURATION_MS.labels(name).set(_num(duration))
     late = int(sum(_num(op.get("numRowsDroppedByWatermark"))
                    for op in progress.get("stateOperators") or []))
     if late:
@@ -231,18 +226,6 @@ def warn_once(what: str, exc: Exception) -> None:
     if key not in _warned:
         _warned.add(key)
         log.warning("%s failed (logged once): %r", what, exc)
-
-
-def start_metrics_thread(spark: SparkSession, names: dict) -> None:
-    def loop():
-        while True:
-            try:
-                update_query_metrics(spark, names)
-            except Exception as exc:  # noqa: BLE001 - metrics must never crash the job
-                warn_once("metrics poll", exc)
-            time.sleep(5)
-
-    threading.Thread(target=loop, daemon=True).start()
 
 
 # Largest values the Postgres columns hold (sql/init.sql): price NUMERIC(20, 8),
@@ -603,6 +586,7 @@ def main() -> None:
         .option("checkpointLocation", os.path.join(CHECKPOINT_DIR, "candles"))
         .start()
     )
+    QUERY_NAMES[candle_query.id] = "candles"
     malformed_query = (
         malformed.writeStream.outputMode("append")
         .trigger(processingTime="5 seconds")
@@ -610,9 +594,8 @@ def main() -> None:
         .option("checkpointLocation", os.path.join(CHECKPOINT_DIR, "malformed"))
         .start()
     )
+    QUERY_NAMES[malformed_query.id] = "malformed"
 
-    QUERY_NAMES.update({candle_query.id: "candles", malformed_query.id: "malformed"})
-    start_metrics_thread(spark, QUERY_NAMES)
     log.info("streaming started; awaiting termination")
     spark.streams.awaitAnyTermination()
 
