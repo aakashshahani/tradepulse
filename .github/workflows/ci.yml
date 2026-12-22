@@ -31,6 +31,10 @@ jobs:
           python -m unittest discover -s scripts/tests -v
       - name: Compose file is valid
         run: cp .env.example .env && docker compose config -q
+      - name: Prometheus config and alert rules are valid, and the alerts fire when they should
+        run: |
+          docker run --rm -v "$PWD/monitoring:/etc/prometheus:ro" --entrypoint sh prom/prometheus:v3.1.0 -c \
+            'promtool check config /etc/prometheus/prometheus.yml && promtool test rules /etc/prometheus/alerts_test.yml'
 
   test-producer:
     runs-on: ubuntu-latest

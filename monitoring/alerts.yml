@@ -1,0 +1,35 @@
+# Alert rules, shown on Prometheus's Alerts page (http://localhost:9090/alerts). There is
+# no Alertmanager, so nothing sends an email or a page. Tested by alerts_test.yml.
+groups:
+  - name: tradepulse
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 2m
+        annotations:
+          summary: "{{ $labels.job }} has not answered Prometheus for 2 minutes"
+
+      # BTC alone trades several times a second, so five silent minutes mean the feed or
+      # Kafka is stuck even though the producer process is up.
+      - alert: NoTradesPublished
+        expr: sum(rate(tradepulse_trades_total[5m])) == 0
+        for: 1m
+        annotations:
+          summary: "The producer is up but Kafka has acknowledged no trade for 5 minutes"
+
+      - alert: TradesLostToKafka
+        expr: sum by (symbol) (increase(tradepulse_delivery_failures_total[10m])) > 0
+        annotations:
+          summary: "{{ $labels.symbol }}: trades received but not written to Kafka in the last 10 minutes"
+
+      - alert: TradesMissedFromFeed
+        expr: sum by (symbol) (increase(tradepulse_trade_gaps_total[10m])) > 0
+        annotations:
+          summary: "{{ $labels.symbol }}: trades missing from the feed in the last 10 minutes"
+
+      # The candle query runs every 5 seconds; a batch that takes longer falls behind.
+      - alert: SparkFallingBehind
+        expr: tradepulse_spark_batch_duration_ms > 5000
+        for: 5m
+        annotations:
+          summary: "Spark's {{ $labels.query }} batches have taken over 5 seconds for 5 minutes"

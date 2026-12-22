@@ -1,0 +1,55 @@
+# promtool test rules monitoring/alerts_test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a healthy pipeline raises nothing
+    interval: 1m
+    input_series:
+      - {series: 'up{job="producer"}', values: '1x20'}
+      - {series: 'tradepulse_trades_total{symbol="BTC-USD"}', values: '0+300x20'}
+      - {series: 'tradepulse_delivery_failures_total{symbol="BTC-USD"}', values: '0x20'}
+      - {series: 'tradepulse_trade_gaps_total{symbol="BTC-USD"}', values: '3x20'}
+      - {series: 'tradepulse_spark_batch_duration_ms{query="candles"}', values: '900x20'}
+    alert_rule_test:
+      - {eval_time: 15m, alertname: ServiceDown, exp_alerts: []}
+      - {eval_time: 15m, alertname: NoTradesPublished, exp_alerts: []}
+      - {eval_time: 15m, alertname: TradesLostToKafka, exp_alerts: []}
+      - {eval_time: 15m, alertname: TradesMissedFromFeed, exp_alerts: []}
+      - {eval_time: 15m, alertname: SparkFallingBehind, exp_alerts: []}
+
+  - name: each failure raises its alert
+    interval: 1m
+    input_series:
+      - {series: 'up{job="spark"}', values: '1x5 0x15'}
+      - {series: 'tradepulse_trades_total{symbol="BTC-USD"}', values: '0+300x5 1500x15'}
+      - {series: 'tradepulse_delivery_failures_total{symbol="BTC-USD"}', values: '0x9 4x10'}
+      - {series: 'tradepulse_trade_gaps_total{symbol="ETH-USD"}', values: '0x9 7x10'}
+      - {series: 'tradepulse_spark_batch_duration_ms{query="candles"}', values: '900x5 8000x15'}
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {job: spark}
+            exp_annotations: {summary: "spark has not answered Prometheus for 2 minutes"}
+      - eval_time: 15m
+        alertname: NoTradesPublished
+        exp_alerts:
+          - exp_annotations: {summary: "The producer is up but Kafka has acknowledged no trade for 5 minutes"}
+      - eval_time: 15m
+        alertname: TradesLostToKafka
+        exp_alerts:
+          - exp_labels: {symbol: BTC-USD}
+            exp_annotations: {summary: "BTC-USD: trades received but not written to Kafka in the last 10 minutes"}
+      - eval_time: 15m
+        alertname: TradesMissedFromFeed
+        exp_alerts:
+          - exp_labels: {symbol: ETH-USD}
+            exp_annotations: {summary: "ETH-USD: trades missing from the feed in the last 10 minutes"}
+      - eval_time: 15m
+        alertname: SparkFallingBehind
+        exp_alerts:
+          - exp_labels: {query: candles}
+            exp_annotations: {summary: "Spark's candles batches have taken over 5 seconds for 5 minutes"}
