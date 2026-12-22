@@ -1,0 +1,28 @@
+# Added on top of docker-compose.yml by bench/run.sh, under its own project name, so the
+# benchmark has its own containers and volumes and never touches a running pipeline's data.
+services:
+  kafka:
+    container_name: !reset null
+    ports: !reset []
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+  kafka-init:
+    container_name: !reset null
+  spark_job:
+    container_name: !reset null
+  bench:
+    build: ./producer          # it already has the Kafka and Postgres clients
+    user: root                 # to write its volume
+    entrypoint: ["python", "/bench/load.py"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./bench:/bench:ro
+      - ./scripts:/scripts:ro
+      - bench_state:/state
+
+volumes:
+  bench_state:
