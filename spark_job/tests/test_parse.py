@@ -4,7 +4,7 @@ A row is valid only if every required field parsed to a non-null. This is the
 filter that drops bad JSON / missing fields before aggregation.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pyspark.sql.types import (
     DoubleType,
@@ -81,3 +81,16 @@ def test_malformed_split_is_the_exact_complement(spark):
     valid = df.filter(valid_condition()).count()
     malformed = df.filter(~valid_condition()).count()
     assert (valid, malformed) == (1, 3)
+
+
+def test_a_trade_from_the_future_is_rejected(spark):
+    """It would push the watermark years ahead and make every later trade late, for good."""
+    now = datetime.now()
+    rows = [
+        ("BTC-USD", 100.0, 1.0, "buy", 1, now),
+        ("BTC-USD", 100.0, 1.0, "buy", 2, now + timedelta(minutes=2)),  # a clock a little ahead
+        ("BTC-USD", 100.0, 1.0, "buy", 3, now + timedelta(days=2)),
+        ("BTC-USD", 100.0, 1.0, "buy", 4, datetime(9999, 1, 1)),
+        ("BTC\x00", 100.0, 1.0, "buy", 5, now),                         # Postgres can't store it
+    ]
+    assert sorted(r["trade_id"] for r in _rows(spark, rows).collect()) == [1, 2]

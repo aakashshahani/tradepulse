@@ -274,6 +274,10 @@ def valid_condition():
         & (F.col("price") < PRICE_LIMIT)
         & (F.col("size") < SIZE_LIMIT)
         & F.col("side").isin("buy", "sell")
+        # The watermark follows the newest trade seen, so one dated years ahead would make
+        # every later trade "late", for good: the watermark is checkpointed and never goes back.
+        & (F.col("ts") < F.current_timestamp() + F.expr("INTERVAL 5 MINUTES"))
+        & ~F.col("symbol").contains("\x00")  # Postgres text can't hold one
     )
     return present & in_contract
 
