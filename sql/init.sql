@@ -16,12 +16,10 @@ CREATE TABLE IF NOT EXISTS candles (
     close        NUMERIC(20, 8) NOT NULL,
     volume       NUMERIC(30, 8) NOT NULL,
     -- One candle per symbol per window. window_end is derived from
-    -- window_start, so this is the natural key and the ON CONFLICT target.
+    -- window_start, so this is the natural key and the ON CONFLICT target. Its
+    -- index also serves "latest candles for a symbol" (read backwards).
     UNIQUE (symbol, window_start)
 );
-
-CREATE INDEX IF NOT EXISTS idx_candles_symbol_window
-    ON candles (symbol, window_start DESC);
 
 -- Price-movement alerts derived from candle/trade activity.
 CREATE TABLE IF NOT EXISTS alerts (
@@ -35,9 +33,6 @@ CREATE TABLE IF NOT EXISTS alerts (
     -- This is the ON CONFLICT target for idempotent replay.
     UNIQUE (symbol, ts)
 );
-
-CREATE INDEX IF NOT EXISTS idx_alerts_symbol_ts
-    ON alerts (symbol, ts DESC);
 
 -- Optional short-term raw trade buffer.
 CREATE TABLE IF NOT EXISTS raw_trades (
