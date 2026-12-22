@@ -497,6 +497,9 @@ BATCH_CLAIM = (
     "INSERT INTO counted_batches (query, batch_id) VALUES (%s, %s) "
     "ON CONFLICT DO NOTHING RETURNING 1"
 )
+# Only the newest batches can be replayed, so older claims can go.
+CLAIMS_KEPT = 1000
+CLAIM_PRUNE = "DELETE FROM counted_batches WHERE query = %s AND batch_id < %s"
 # Created here as well as in sql/init.sql, which only runs on an empty volume.
 COUNTED_BATCHES_DDL = (
     "CREATE TABLE IF NOT EXISTS counted_batches ("
@@ -548,6 +551,7 @@ def make_malformed_logger():
                         cur.execute(BATCH_CLAIM, ("malformed", batch_id))
                         if cur.fetchone():           # first time this batch is counted
                             cur.execute(METRIC_UPSERT, (dropped,))
+                            cur.execute(CLAIM_PRUNE, ("malformed", batch_id - CLAIMS_KEPT))
             finally:
                 conn.close()
 

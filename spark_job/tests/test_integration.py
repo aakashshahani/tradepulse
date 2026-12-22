@@ -156,3 +156,10 @@ def test_malformed_counter_counts_a_replayed_batch_once(spark, monkeypatch):
         assert counted() == 2
         log_malformed(bad, 8)                  # a genuinely new batch still counts
         assert counted() == 4
+
+        # claims too old to be replayed are cleared; the newest one still protects
+        late = 8 + streaming_job.CLAIMS_KEPT + 1
+        log_malformed(bad, late)
+        log_malformed(bad, late)
+        assert counted() == 6
+        assert _count(pg, "counted_batches") == 1
