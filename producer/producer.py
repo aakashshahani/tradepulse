@@ -57,7 +57,7 @@ REPORT_INTERVAL_S = 10.0
 # Prometheus metrics (scraped by Prometheus at producer:METRICS_PORT/metrics).
 METRICS_PORT = int(os.getenv("METRICS_PORT", "8000"))
 TRADES_PUBLISHED = Counter(
-    "tradepulse_trades_total", "Trades published to Kafka", ["symbol"]
+    "tradepulse_trades_total", "Trades Kafka acknowledged", ["symbol"]
 )
 # Coinbase numbers each product's trades 1, 2, 3, ... so a jump in trade_id means
 # trades were missed (e.g. while the socket was down) and a repeat means one was
@@ -70,9 +70,20 @@ TRADE_DUPLICATES = Counter(
     "tradepulse_trade_duplicates_total",
     "Trades seen again (trade_id not above the last one); not published", ["symbol"],
 )
+# A trade lost here is not a feed gap (its trade_id did arrive), so the trades missing
+# from the topic are gaps + delivery failures.
 DELIVERY_FAILURES = Counter(
-    "tradepulse_delivery_failures_total", "Trades Kafka did not acknowledge"
+    "tradepulse_delivery_failures_total",
+    "Trades received but lost because Kafka did not acknowledge them", ["symbol"],
 )
+MALFORMED = Counter(
+    "tradepulse_malformed_messages_total", "Feed messages dropped as unreadable or out of contract"
+)
+# Export every symbol at 0 from the start. A series that first appears at 1 looks to
+# Prometheus's increase() like no change, so the first loss would raise no alert.
+for _counter in (TRADES_PUBLISHED, TRADE_GAPS, TRADE_DUPLICATES, DELIVERY_FAILURES):
+    for _symbol in PRODUCT_IDS:
+        _counter.labels(_symbol)
 
 # Live-ticker: the latest price per symbol is written to the raw_trades table
 # roughly once a second so the dashboard can show a live price between the
@@ -184,9 +195,15 @@ _gaps = GapTracker()
 
 
 def _on_delivery(err, msg) -> None:
-    if err is not None:
-        DELIVERY_FAILURES.inc()
-        log.error("delivery failed key=%s: %s", msg.key(), err)
+    """Kafka's answer for one trade. librdkafka has already retried for
+    delivery.timeout.ms (5 minutes) when it reports an error. The trade isn't sent
+    again here: it would land behind newer trades and past Spark's watermark."""
+    symbol = msg.key().decode("utf-8")
+    if err is None:
+        TRADES_PUBLISHED.labels(symbol).inc()
+        return
+    DELIVERY_FAILURES.labels(symbol).inc()
+    log.error("trade lost, Kafka did not take it: %s (%.200s)", err, msg.value())
 
 
 def publish_trade(producer: Producer, record: dict) -> None:
@@ -252,7 +269,12 @@ def handle_message(raw: str, producer: Producer, meter: ThroughputMeter) -> None
     try:
         msg = json.loads(raw)
     except json.JSONDecodeError:
+        MALFORMED.inc()
         log.warning("could not parse message: %.200s", raw)
+        return
+    if not isinstance(msg, dict):
+        MALFORMED.inc()
+        log.warning("message is not a JSON object: %.200s", raw)
         return
 
     msg_type = msg.get("type")
@@ -260,7 +282,8 @@ def handle_message(raw: str, producer: Producer, meter: ThroughputMeter) -> None
     if msg_type == "match":
         try:
             record = transform_match(msg)
-        except (KeyError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError) as exc:  # TypeError: a null price or size
+            MALFORMED.inc()
             log.warning("malformed match message (%s): %.200s", exc, raw)
             return
         symbol, trade_id = record["symbol"], record["trade_id"]
@@ -275,7 +298,6 @@ def handle_message(raw: str, producer: Producer, meter: ThroughputMeter) -> None
                         symbol, missing, trade_id)
         publish_trade(producer, record)
         meter.record(record["symbol"])
-        TRADES_PUBLISHED.labels(record["symbol"]).inc()
         _latest_trades[record["symbol"]] = record
     elif msg_type == "heartbeat":
         log.debug("heartbeat %s seq=%s", msg.get("product_id"), msg.get("sequence"))

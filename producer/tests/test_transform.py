@@ -137,12 +137,49 @@ class TestGapTracker(unittest.TestCase):
 
 
 class TestDeliveryFailures(unittest.TestCase):
+    def test_every_symbol_is_exported_before_anything_happens(self):
+        # raw sample, not _metric: a missing series must fail here, not read as 0
+        for name in ("trades", "trade_gaps", "trade_duplicates", "delivery_failures"):
+            for symbol in producer.PRODUCT_IDS:
+                with self.subTest(name=name, symbol=symbol):
+                    self.assertIsNotNone(REGISTRY.get_sample_value(
+                        f"tradepulse_{name}_total", {"symbol": symbol}))
+
     def test_failed_delivery_is_counted(self):
-        msg = type("Msg", (), {"key": lambda self: b"BTC-USD"})()
-        before = _metric("tradepulse_delivery_failures_total")
-        producer._on_delivery(None, msg)          # success: not counted
-        producer._on_delivery("timed out", msg)   # failure
-        self.assertEqual(_metric("tradepulse_delivery_failures_total") - before, 1)
+        msg = type("Msg", (), {"key": lambda self: b"BTC-USD", "value": lambda self: b"{}"})()
+        lost = _metric("tradepulse_delivery_failures_total", symbol="BTC-USD")
+        published = _metric("tradepulse_trades_total", symbol="BTC-USD")
+        producer._on_delivery(None, msg)          # acknowledged
+        producer._on_delivery("timed out", msg)   # lost
+        self.assertEqual(_metric("tradepulse_delivery_failures_total", symbol="BTC-USD") - lost, 1)
+        self.assertEqual(_metric("tradepulse_trades_total", symbol="BTC-USD") - published, 1)
+
+    def test_a_queued_trade_is_not_counted_as_published(self):
+        producer._gaps = producer.GapTracker()
+        before = _metric("tradepulse_trades_total", symbol="BTC-USD")
+        producer.handle_message(json.dumps(SAMPLE_MATCH), _FakeProducer(), _FakeMeter())
+        self.assertEqual(_metric("tradepulse_trades_total", symbol="BTC-USD"), before)
+
+
+class TestBadMessages(unittest.TestCase):
+    """One bad message is dropped and counted; it must not raise, because an exception
+    in the read loop drops the connection and every trade until it is back."""
+
+    def test_bad_messages_are_dropped_and_counted(self):
+        producer._gaps = producer.GapTracker()
+        fake = _FakeProducer()
+        bad = [
+            "not json", "[1, 2]", "null", '"text"',
+            json.dumps({**SAMPLE_MATCH, "price": None}),
+            json.dumps({**SAMPLE_MATCH, "size": [1]}),
+            json.dumps({**SAMPLE_MATCH, "price": "abc"}),
+        ]
+        before = _metric("tradepulse_malformed_messages_total")
+        for raw in bad:
+            with self.subTest(raw=raw[:40]):
+                producer.handle_message(raw, fake, _FakeMeter())
+        self.assertEqual(fake.sent, [])
+        self.assertEqual(_metric("tradepulse_malformed_messages_total") - before, len(bad))
 
 
 if __name__ == "__main__":
