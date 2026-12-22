@@ -6,11 +6,14 @@ export const WINDOW = 60_000, DELAY = 60_000;
 // A Coinbase `match` message -> a trade, or null if Spark would send it to the DLQ:
 // price and size finite and > 0, side buy/sell, a parseable time, an integer trade_id
 // (Spark reads trade_id as a long; anything else parses to null and is rejected).
-export function parseMatch(m, symbols) {
+// A time more than 5 minutes ahead of `now` is refused too: the watermark follows the newest
+// trade, so one dated years ahead would make every trade after it late.
+export function parseMatch(m, symbols, now = Date.now()) {
   if (!m || m.type !== "match") return null;
   const price = Number(m.price), size = Number(m.size), ts = Date.parse(m.time);
   if (!(Number.isFinite(price) && price > 0 && Number.isFinite(size) && size > 0)) return null;
   if (!["buy", "sell"].includes(m.side) || !Number.isFinite(ts) || !symbols.includes(m.product_id)) return null;
+  if (ts > now + 300_000) return null;
   if (typeof m.trade_id !== "number" || !Number.isSafeInteger(m.trade_id)) return null;
   return { sym: m.product_id, price, size, ts, id: m.trade_id };
 }

@@ -26,6 +26,12 @@ test("parseMatch rejects what Spark sends to the DLQ", () => {
   assert.equal(parseMatch({ type: "heartbeat" }, SYMS), null);
 });
 
+test("one trade dated years ahead can't make every later trade late", () => {
+  const now = Date.parse("2026-07-01T10:12:06Z");
+  assert.equal(parseMatch(match({ time: "2099-01-01T00:00:00Z" }), SYMS, now), null);
+  assert.ok(parseMatch(match({ time: "2026-07-01T10:14:00Z" }), SYMS, now)); // a clock a little ahead is fine
+});
+
 test("a window is not final until the watermark passes its end", () => {
   const s = fresh();
   assert.deepEqual(applyBatch(s, [tr(5, 1, 100), tr(50, 2, 101)]), []);
