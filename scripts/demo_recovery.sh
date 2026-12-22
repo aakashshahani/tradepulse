@@ -26,7 +26,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 DOWN_S="${DOWN_S:-75}"
 DUMP_S="${DUMP_S:-45}"   # how long to read the topic (it keeps growing while we read)
-PY="${PYTHON:-$(command -v python3 || command -v python)}"
+PY="${PYTHON:-}"
+# On Windows python3 can be a Microsoft Store placeholder that only prints a message, so run it.
+for p in python3 python; do
+  [ -z "$PY" ] && "$p" -c "" >/dev/null 2>&1 && PY="$p"
+done
+[ -n "$PY" ] || { echo "Python 3 is needed for the check; set PYTHON to its path"; exit 1; }
 TOPIC="${KAFKA_TOPIC:-trades.raw}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -76,9 +81,15 @@ psql "SELECT symbol, extract(epoch FROM window_start)::bigint, open, high, low, 
       ORDER BY symbol, window_start;" > "$work/candles.psv"
 
 echo "== Reading $TOPIC from the beginning for ${DUMP_S}s ..."
-docker compose exec -T kafka timeout "$DUMP_S" /opt/kafka/bin/kafka-console-consumer.sh \
+# MSYS_NO_PATHCONV: Git Bash on Windows would turn /opt/... into a Windows path.
+MSYS_NO_PATHCONV=1 docker compose exec -T kafka timeout "$DUMP_S" /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server kafka:9092 --topic "$TOPIC" --from-beginning --timeout-ms 10000 \
-  2>/dev/null > "$work/trades.jsonl" || true   # timeout ends it on purpose
+  2> "$work/consumer.err" > "$work/trades.jsonl" || true   # timeout ends it on purpose
+if [ ! -s "$work/trades.jsonl" ]; then
+  echo "== FAIL: read nothing from $TOPIC:"
+  tail -3 "$work/consumer.err"
+  exit 1
+fi
 
 if [ "${TAMPER:-0}" = "1" ]; then
   echo "== TAMPER=1: adding 1 to the first dumped candle's volume; the check must fail"
