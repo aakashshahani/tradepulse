@@ -182,5 +182,36 @@ class TestBadMessages(unittest.TestCase):
         self.assertEqual(_metric("tradepulse_malformed_messages_total") - before, len(bad))
 
 
+
+class TestHostileMessages(unittest.TestCase):
+    """The feed loop survives anything, and one bad message can't spoil the ones after it."""
+
+    def setUp(self):
+        self.sent = []
+        self.real = producer.publish_trade, producer._gaps
+        producer.publish_trade = lambda _p, record: self.sent.append(record["trade_id"])
+        producer._gaps = producer.GapTracker()
+
+    def tearDown(self):
+        producer.publish_trade, producer._gaps = self.real
+
+    def feed(self, raw):
+        producer.handle_message(raw, None, producer.ThroughputMeter())
+
+    def test_bad_messages_are_dropped_and_good_ones_still_arrive(self):
+        self.feed(json.dumps({**SAMPLE_MATCH, "trade_id": 10}))
+        for bad in ({"product_id": ["BTC-USD"]}, {"product_id": None}, {"product_id": 5},
+                    {"product_id": "FAKE-USD"}, {"product_id": "BTC\x00"}, {"trade_id": "12"},
+                    {"trade_id": True}, {"trade_id": -1}, {"trade_id": 10**18}, {"side": ["buy"]},
+                    {"time": None}, {"time": 5}, {"time": "x"}, {"time": "9999-01-01T00:00:00Z"}):
+            with self.subTest(bad=bad):
+                self.feed(json.dumps({**SAMPLE_MATCH, "trade_id": 11, **bad}))
+        for raw in ("", "[" * 100_000, "5", b"\xff\xfe"):
+            self.feed(raw)
+        self.assertEqual(self.sent, [10])
+        self.feed(json.dumps({**SAMPLE_MATCH, "trade_id": 11}))
+        self.assertEqual(self.sent, [10, 11])
+
+
 if __name__ == "__main__":
     unittest.main()

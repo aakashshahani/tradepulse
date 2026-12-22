@@ -20,6 +20,7 @@ import random
 import signal
 import time
 from collections import defaultdict
+from datetime import datetime
 
 import psycopg2
 import websockets
@@ -50,6 +51,9 @@ HEARTBEAT_FILE = os.getenv("HEARTBEAT_FILE", "/tmp/tradepulse_heartbeat")
 # Reconnect backoff parameters.
 BACKOFF_BASE_S = 1.0
 BACKOFF_CAP_S = 30.0
+
+# How far ahead of our clock a trade may be dated.
+MAX_CLOCK_SKEW_S = 300
 
 # How often to emit a throughput line.
 REPORT_INTERVAL_S = 10.0
@@ -237,12 +241,22 @@ def transform_match(msg: dict) -> dict:
         raise ValueError(f"size must be finite and > 0, got {msg['size']!r}")
     if side not in ("buy", "sell"):
         raise ValueError(f"side must be buy or sell, got {side!r}")
+    if msg["product_id"] not in PRODUCT_IDS:
+        raise ValueError(f"not a product we asked for: {msg['product_id']!r}")
+    # One absurd id would make every later trade look like a repeat, and be dropped.
+    trade_id = msg["trade_id"]
+    if type(trade_id) is not int or not 0 < trade_id < 2**53:
+        raise ValueError(f"trade_id must be a positive integer, got {trade_id!r}")
+    # One trade dated in the future would close the candles of every trade after it.
+    age = time.time() - datetime.fromisoformat(msg["time"]).timestamp()
+    if age < -MAX_CLOCK_SKEW_S:
+        raise ValueError(f"time is {-age:.0f}s in the future")
     return {
         "symbol": msg["product_id"],
         "price": price,
         "size": size,
         "side": side,
-        "trade_id": msg["trade_id"],
+        "trade_id": trade_id,
         "ts": msg["time"],  # already ISO 8601 from Coinbase
     }
 
@@ -268,7 +282,7 @@ async def sleep_or_stop(seconds: float, stop: asyncio.Event) -> None:
 def handle_message(raw: str, producer: Producer, meter: ThroughputMeter) -> None:
     try:
         msg = json.loads(raw)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # not JSON, not UTF-8, or nested absurdly deep
         MALFORMED.inc()
         log.warning("could not parse message: %.200s", raw)
         return
