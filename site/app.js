@@ -86,7 +86,6 @@ function microBatch() {
   const batch = S.pending;
   S.pending = [];
   for (const c of applyBatch(S, batch)) finalize(c);
-  }
   render();
 }
 

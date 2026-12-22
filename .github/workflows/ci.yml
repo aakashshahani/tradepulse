@@ -78,6 +78,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: the page script parses (the tests below only load logic.js)
+        run: cp site/app.js "$RUNNER_TEMP/app.mjs" && node --check "$RUNNER_TEMP/app.mjs"  # as .js it passes anything
       - name: node --test (the site's candle logic)
         run: node --test site/test/*.test.mjs
 
