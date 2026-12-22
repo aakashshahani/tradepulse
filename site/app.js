@@ -98,7 +98,7 @@ function finalize(c) {
   li.innerHTML = `<span class="t">${c.sym.split("-")[0]} ${hhmm(new Date(c.start))}</span>
     O ${money(candle.o)} H ${money(candle.h)} L ${money(candle.l)} C ${money(candle.c)}, ${c.n} trades
     ${Math.abs(pct) > ALERT_PCT ? `<span class="alert">Alert: moved ${pct >= 0 ? "+" : ""}${pct.toFixed(2)}% in one minute</span>` : ""}
-    <span class="chk">${c.start < S.firstTs ? "Partial: the page connected partway through this minute, so it isn't compared" : "checking against Coinbase…"}</span>`;
+    <span class="chk">${c.start < S.firstTs ? "Partial: the page connected partway through this minute, so it isn't compared" : "checking against Coinbase"}</span>`;
   const list = document.getElementById("events");
   list.querySelector(".muted")?.remove();
   list.prepend(li);
@@ -155,12 +155,12 @@ async function seedHistory() {
 
 // --------------------------------------------------------------- render
 const symbolsEl = document.getElementById("symbols");
-symbolsEl.innerHTML = SYMBOLS.map((s) => `<button type="button" role="tab" data-sym="${s}" aria-selected="${s === S.selected}">
+symbolsEl.innerHTML = SYMBOLS.map((s) => `<button type="button" data-sym="${s}" aria-pressed="${s === S.selected}">
   <span class="name">${s.replace("-", " / ")}</span><span class="price">–</span><span class="rate">waiting for trades</span></button>`).join("");
 for (const b of symbolsEl.querySelectorAll("button")) {
   b.addEventListener("click", () => {
     S.selected = b.dataset.sym;
-    for (const o of symbolsEl.querySelectorAll("button")) o.setAttribute("aria-selected", String(o === b));
+    for (const o of symbolsEl.querySelectorAll("button")) o.setAttribute("aria-pressed", String(o === b));
     render();
   });
 }
@@ -200,7 +200,7 @@ function drawCandles() {
   const svg = d3.select("#candles").attr("viewBox", `0 0 ${w} ${h}`);
   svg.selectAll("*").remove();
   if (!all.length) {
-    svg.append("text").attr("x", w / 2).attr("y", h / 2).attr("text-anchor", "middle").text("Waiting for the first trades…");
+    svg.append("text").attr("x", w / 2).attr("y", h / 2).attr("text-anchor", "middle").text("Waiting for the first trades");
     return;
   }
   const x = d3.scaleBand(all.map((c) => c.start), [m.l, w - m.r]).padding(0.25);
@@ -239,33 +239,38 @@ function drawCandles() {
 
 function drawWatermark() {
   const svg = d3.select("#wmdiagram");
-  const w = 640, h = 170, m = { l: 16, r: 16 };
+  const w = Math.max(300, document.querySelector(".track").clientWidth), narrow = w < 560, h = 168, m = { l: 0, r: 0 };
   svg.attr("viewBox", `0 0 ${w} ${h}`).selectAll("*").remove();
   if (S.maxTs === null) {
-    svg.append("text").attr("x", w / 2).attr("y", h / 2).attr("text-anchor", "middle").text("Waiting for the first trades…");
+    svg.append("text").attr("x", w / 2).attr("y", h / 2).attr("text-anchor", "middle").text("Waiting for the first trades");
     return;
   }
-  const end = S.maxTs + 20_000, start = end - 4.5 * WINDOW;
+  // starts with the last few minutes and widens as the page collects its own
+  const end = S.maxTs + 25_000, kept = (end - (S.firstTs ?? end)) / WINDOW + 1.2;
+  const start = end - Math.max(3.5, Math.min(narrow ? 3.5 : 8.5, kept)) * WINDOW;
+  const words = [];                                  // drawn last, so the two markers never cross out a label
   const x = d3.scaleTime([start, end], [m.l, w - m.r]);
   const first = Math.floor(start / WINDOW) * WINDOW;
   for (let s = first; s < end; s += WINDOW) {
     const final = S.watermark !== null && s + WINDOW <= S.watermark;
+    const before = S.firstTs !== null && s + WINDOW <= S.firstTs;      // the page wasn't connected yet
     svg.append("rect").attr("x", x(Math.max(s, start))).attr("width", Math.max(0, x(Math.min(s + WINDOW, end)) - x(Math.max(s, start)) - 3))
       .attr("y", 40).attr("height", 60).attr("rx", 6)
-      .attr("fill", final ? css("--up") : css("--open-bg")).attr("opacity", final ? 0.25 : 1)
-      .attr("stroke", final ? "none" : css("--ink-3")).attr("stroke-dasharray", final ? null : "4 3");
-    if (s >= start) {
-      svg.append("text").attr("x", x(s) + 8).attr("y", 62).text(hhmm(new Date(s)));
-      svg.append("text").attr("x", x(s) + 8).attr("y", 82).text(final ? "final" : "open");
+      .attr("fill", before ? "none" : final ? css("--up") : css("--open-bg")).attr("opacity", final && !before ? 0.25 : 1)
+      .attr("stroke", before ? css("--line") : final ? "none" : css("--ink-3")).attr("stroke-dasharray", final || before ? null : "4 3");
+    if (s >= start && x(end) - x(s) > 60) {
+      const cls = final || before ? "word" : "word open";
+      words.push([x(s) + 8, 62, hhmm(new Date(s)), cls], [x(s) + 8, 82, before ? (narrow ? "earlier" : "before you came") : final ? "final" : "open", cls]);
     }
   }
   const mark = (t, label, color, yl) => {
     svg.append("line").attr("x1", x(t)).attr("x2", x(t)).attr("y1", 28).attr("y2", 112).attr("stroke", color).attr("stroke-width", 2.5);
-    svg.append("text").attr("x", x(t)).attr("y", yl).attr("text-anchor", "middle").style("fill", color).style("font-weight", 600).text(label);
+    svg.append("text").attr("x", x(t)).attr("y", yl).attr("text-anchor", x(t) > w - 60 ? "end" : "middle").style("fill", color).style("font-weight", 600).text(label);
   };
   mark(S.maxTs, "latest trade", css("--ink"), 20);
   if (S.watermark !== null && S.watermark > start) mark(S.watermark, "watermark", css("--wm"), 132);
-  svg.append("text").attr("x", m.l).attr("y", 160).text("trade time (UTC) →");
+  for (const [tx, ty, t, cls] of words) svg.append("text").attr("class", cls).attr("x", tx).attr("y", ty).text(t);
+  svg.append("text").attr("x", 8).attr("y", 158).text("trade time, UTC");
 }
 
 // ----------------------------------------------------- crash-recovery card
