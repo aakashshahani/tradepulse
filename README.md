@@ -93,7 +93,7 @@ tradepulse/
 ├── producer/               # Coinbase to Kafka bridge (+ tests)
 ├── spark_job/              # Spark candle + alert job (+ tests)
 ├── dashboard/              # Streamlit dashboard
-├── monitoring/             # Prometheus scrape config, Grafana dashboard
+├── monitoring/             # Prometheus scrape config and alert rules, Grafana dashboard
 ├── scripts/                # crash-recovery demo and its Kafka comparison (+ tests)
 ├── site/                   # the browser version on the live site (+ node tests)
 ├── docs/architecture.md    # the design decisions in more depth
@@ -188,6 +188,12 @@ duration from streaming progress), and a `kafka-exporter` (topic offsets). A
 provisioned Grafana dashboard visualizes them at **http://localhost:3000**
 (anonymous viewer enabled, so no login) and Prometheus is at
 **http://localhost:9090**.
+
+Five alert rules (`monitoring/alerts.yml`) watch for a service that is down, no trades
+reaching Kafka, trades lost because Kafka did not acknowledge them, trades missing from
+the feed, and Spark batches taking longer than their 5 second trigger. They show on
+Prometheus's Alerts page; there is no Alertmanager, so nothing sends a message. CI runs
+`promtool` tests that check each one fires, and that a healthy pipeline raises none.
 
 Panels: producer throughput, Spark processing rate, Spark micro-batch duration
 (the latency proxy), and `trades.raw` ingestion rate. Note the ingestion rate
