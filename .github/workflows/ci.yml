@@ -90,8 +90,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pip-audit==2.10.1
+      # CVE-2026-137940 is a crash in Pillow's ImageMath on a crafted image. No fixed release
+      # exists yet and nothing here uses ImageMath. Remove when Pillow > 13.0.0 is out.
       - name: Known vulnerabilities in any service's dependencies
-        run: pip-audit -r producer/requirements.txt -r spark_job/requirements-dev.txt -r dashboard/requirements.txt
+        run: pip-audit -r producer/requirements.txt -r spark_job/requirements-dev.txt -r dashboard/requirements.txt --ignore-vuln CVE-2026-137940
 
   images:
     runs-on: ubuntu-latest
