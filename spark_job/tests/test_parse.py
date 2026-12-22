@@ -90,7 +90,7 @@ def test_a_trade_from_the_future_is_rejected(spark):
         ("BTC-USD", 100.0, 1.0, "buy", 1, now),
         ("BTC-USD", 100.0, 1.0, "buy", 2, now + timedelta(minutes=2)),  # a clock a little ahead
         ("BTC-USD", 100.0, 1.0, "buy", 3, now + timedelta(days=2)),
-        ("BTC-USD", 100.0, 1.0, "buy", 4, datetime(9999, 1, 1)),
+        ("BTC-USD", 100.0, 1.0, "buy", 4, datetime(2999, 1, 1)),  # Windows can't convert a date past 3000
         ("BTC\x00", 100.0, 1.0, "buy", 5, now),                         # Postgres can't store it
     ]
     assert sorted(r["trade_id"] for r in _rows(spark, rows).collect()) == [1, 2]
