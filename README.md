@@ -95,6 +95,7 @@ tradepulse/
 ├── dashboard/              # Streamlit dashboard
 ├── monitoring/             # Prometheus scrape config and alert rules, Grafana dashboard
 ├── scripts/                # crash-recovery demo and its Kafka comparison (+ tests)
+├── bench/                  # load benchmark: batch times, backlog, every candle checked
 ├── site/                   # the browser version on the live site (+ node tests)
 ├── docs/architecture.md    # the design decisions in more depth
 └── .github/workflows/ci.yml
@@ -200,6 +201,14 @@ Panels: producer throughput, Spark processing rate, Spark micro-batch duration
 rather than consumer-group lag: Spark Structured Streaming tracks Kafka offsets
 in its own checkpoint, not via Kafka consumer-group commits, so classic
 consumer-group lag does not apply here.
+
+## How much it takes
+
+On one laptop, with Kafka, Postgres, Spark and the load generator sharing it, the pipeline
+kept up with 20,000 made-up trades a second: a batch took 2.2 seconds (median) of the 5 it has.
+It then worked through a backlog of 2 million trades in 44 seconds. All 100 candles, recomputed from the
+3.56 million trades without Spark, match Postgres. Details in
+[docs/benchmark.md](docs/benchmark.md); rerun it with `bash bench/run.sh`.
 
 ## Fault tolerance
 
